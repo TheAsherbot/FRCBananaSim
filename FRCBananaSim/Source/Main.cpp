@@ -32,16 +32,10 @@
 
   /**
    * Stuff to do:
-   *  - Optimize like crazy. rn it is really slow so fleet will not work very good. Make sure to actually test each optimization individually. Not just guess on what is fast. Or multiple at a time. Controlled testing.
-   *      - Optimize the Physics Engine (Especially the balls. Need to figure out a better way to simulate 500 game elements.)
-   *      - Optimize the Renderer (Nothing to do with limelight)
-   *      - Optimize the limeligth algorithms. Make run async with rendering on Single thread. Also add 3 limelight modes. #1 Fast mode (analitical mode) that analitically solves the models with 100% percision. #2 In between mode (analitical + vision) that uses vision to correct the analitical model. #3 Vision only mode that uses vision to solve the models with 100% error percision.
-   *      - Optimize season code sending .dll thingy.
-   *      - Add Multi threading for single instance.
-   *      - Test different ways to run Multi threading on the fleet.
    *  - Add mechanism tests so I can easily test each part of the robot in the sim.
+   * 
    *  - Make reven work amazingly
-   *  - Test working on 2025 game, with the red starter bot.
+   *  - Test working on 2025 game, with the 131 bot.
    *
    *
    *

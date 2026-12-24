@@ -69,6 +69,7 @@ namespace FRCBananaSim::Interaction::Components
         double cumulativeWorkJ = 0.0;          ///< Cumulative work / energy transferred to piece (J)
 
         // Internal per-step state for native 200Hz curved-channel velocity continuity across Jolt step
+        bool aerodynamicsEnabled = true;        ///< Toggle quadratic air drag & Magnus rotational lift (MechanismBench)
         bool hasAnalyticChannelState = false;
         bool customSolverManaged = false;
         bool customRollerPending = false;

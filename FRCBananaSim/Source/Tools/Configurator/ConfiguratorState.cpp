@@ -915,7 +915,7 @@ namespace FRCBananaSim::Tools::Configurator
         return true;
     }
 
-    void ConfiguratorState::AutoGenerateStarterSidecar()
+    void ConfiguratorState::AutoGenerateStarterSidecar(bool includeSwerve)
     {
         if (!isCadLoaded)
         {
@@ -939,26 +939,29 @@ namespace FRCBananaSim::Tools::Configurator
         const auto* rootLink = manifest.FindLink(rootLinkName);
         double chassisMass = rootLink && rootLink->massKg > 0.0 ? rootLink->massKg : 35.0;
 
-        // 2. Seed Swerve Drivetrain
+        // 2. Seed Swerve Drivetrain (skipped in Mechanism-Only mode)
         sidecar.swerve.chassisLink = rootLinkName;
-        sidecar.swerve.driveMotorPreset = "KrakenX60";
-        sidecar.swerve.steerMotorPreset = "KrakenX44";
-        sidecar.swerve.driveGearRatio = 6.75;
-        sidecar.swerve.steerGearRatio = 21.428;
-        sidecar.swerve.wheelRadiusM = 0.0508; // 2 inch nominal
-        sidecar.swerve.driveStatorLimitA = 60.0;
-        sidecar.swerve.steerStatorLimitA = 40.0;
+        if (includeSwerve)
+        {
+            sidecar.swerve.driveMotorPreset = "KrakenX60";
+            sidecar.swerve.steerMotorPreset = "KrakenX44";
+            sidecar.swerve.driveGearRatio = 6.75;
+            sidecar.swerve.steerGearRatio = 21.428;
+            sidecar.swerve.wheelRadiusM = 0.0508; // 2 inch nominal
+            sidecar.swerve.driveStatorLimitA = 60.0;
+            sidecar.swerve.steerStatorLimitA = 40.0;
 
-        constexpr double halfExt = 0.28; // Standard 22"x22" wheel placement
-        sidecar.swerve.modules = {
-            SwerveModuleConfig{ "FrontLeft",  glm::dvec3( halfExt,  halfExt, 0.0), 1, 2, 21, "rio" },
-            SwerveModuleConfig{ "FrontRight", glm::dvec3( halfExt, -halfExt, 0.0), 3, 4, 22, "rio" },
-            SwerveModuleConfig{ "BackLeft",   glm::dvec3(-halfExt,  halfExt, 0.0), 5, 6, 23, "rio" },
-            SwerveModuleConfig{ "BackRight",  glm::dvec3(-halfExt, -halfExt, 0.0), 7, 8, 24, "rio" }
-        };
+            constexpr double halfExt = 0.28; // Standard 22"x22" wheel placement
+            sidecar.swerve.modules = {
+                SwerveModuleConfig{ "FrontLeft",  glm::dvec3( halfExt,  halfExt, 0.0), 1, 2, 21, "rio" },
+                SwerveModuleConfig{ "FrontRight", glm::dvec3( halfExt, -halfExt, 0.0), 3, 4, 22, "rio" },
+                SwerveModuleConfig{ "BackLeft",   glm::dvec3(-halfExt,  halfExt, 0.0), 5, 6, 23, "rio" },
+                SwerveModuleConfig{ "BackRight",  glm::dvec3(-halfExt, -halfExt, 0.0), 7, 8, 24, "rio" }
+            };
+        }
 
         // 3. Seed 1-DOF Mechanisms from Non-Swerve Joints
-        uint32_t nextCanId = 9;
+        uint32_t nextCanId = includeSwerve ? 9u : 1u;
         for (const auto& joint : manifest.joints)
         {
             std::string jNameLower = joint.name;
@@ -1049,45 +1052,55 @@ namespace FRCBananaSim::Tools::Configurator
             }
         }
 
-        // 4. Seed Standard Pigeon 2 IMU
-        SensorConfig imu;
-        imu.name = "imu_pigeon2";
-        imu.type = "imu_pigeon2";
-        imu.canId = 25;
-        imu.bus = "rio";
-        imu.parentLink = rootLinkName;
-        sidecar.sensors.push_back(imu);
-
-        // 5. Seed Parametric FRC Bumpers (enabled if no CAD bumpers present)
-        bool hasCadBumpers = false;
-        for (const auto& l : manifest.links)
+        if (includeSwerve)
         {
-            for (const auto& col : l.colliders)
+            // 4. Seed Standard Pigeon 2 IMU
+            SensorConfig imu;
+            imu.name = "imu_pigeon2";
+            imu.type = "imu_pigeon2";
+            imu.canId = 25;
+            imu.bus = "rio";
+            imu.parentLink = rootLinkName;
+            sidecar.sensors.push_back(imu);
+
+            // 5. Seed Parametric FRC Bumpers (enabled if no CAD bumpers present)
+            bool hasCadBumpers = false;
+            for (const auto& l : manifest.links)
             {
-                if (col.name.find("bumper") != std::string::npos || col.material == "bumper_fabric")
+                for (const auto& col : l.colliders)
                 {
-                    hasCadBumpers = true;
-                    break;
+                    if (col.name.find("bumper") != std::string::npos || col.material == "bumper_fabric")
+                    {
+                        hasCadBumpers = true;
+                        break;
+                    }
                 }
             }
+            sidecar.bumpers.enabled = !hasCadBumpers;
+            sidecar.bumpers.targetLink = rootLinkName;
+            sidecar.bumpers.shape = "box";
+            sidecar.bumpers.lengthM = 0.85;
+            sidecar.bumpers.widthM = 0.85;
+            sidecar.bumpers.heightM = 0.127;
+            sidecar.bumpers.thicknessM = 0.0825;
+            sidecar.bumpers.offsetM = glm::dvec3(0.0, 0.09, 0.0); // +Y Up: 0.09m elevation
+            sidecar.bumpers.massKg = 6.0;
+            sidecar.bumpers.material = "bumper_fabric";
+            sidecar.bumpers.color = "red";
+            sidecar.bumpers.cutoutWidthM = 0.40;
         }
-        sidecar.bumpers.enabled = !hasCadBumpers;
-        sidecar.bumpers.targetLink = rootLinkName;
-        sidecar.bumpers.shape = "box";
-        sidecar.bumpers.lengthM = 0.85;
-        sidecar.bumpers.widthM = 0.85;
-        sidecar.bumpers.heightM = 0.127;
-        sidecar.bumpers.thicknessM = 0.0825;
-        sidecar.bumpers.offsetM = glm::dvec3(0.0, 0.09, 0.0); // +Y Up: 0.09m elevation
-        sidecar.bumpers.massKg = 6.0;
-        sidecar.bumpers.material = "bumper_fabric";
-        sidecar.bumpers.color = "red";
-        sidecar.bumpers.cutoutWidthM = 0.40;
+        else
+        {
+            sidecar.bumpers.enabled = false;
+        }
 
         isSidecarLoaded = true;
         sidecarVersion++;
-        statusMessage = "Auto-generated starter sidecar with Swerve, " +
-            std::to_string(sidecar.mechanisms.size()) + " mechanisms, and Pigeon2.";
+        statusMessage = includeSwerve
+            ? ("Auto-generated starter sidecar with Swerve, " +
+               std::to_string(sidecar.mechanisms.size()) + " mechanisms, and Pigeon2.")
+            : ("Auto-generated mechanism-only sidecar (no swerve) with " +
+               std::to_string(sidecar.mechanisms.size()) + " mechanisms.");
 
         RunLinter();
     }

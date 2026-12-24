@@ -150,7 +150,7 @@ FRCBananaSim/
 │   ├── Recording/          # v3 recording store, replay-input adapters, legacy run conversion, fit gates
 │   ├── Extension/          # halsim_bananasim HALSim extension DLL (runs in robot process)
 │   ├── Playground/         # Manual-control robot session
-│   ├── Tools/              # CalibrationConfigurator, Sidecar Configurator, FieldBuilder
+│   ├── Tools/              # CalibrationConfigurator, Sidecar Configurator, FieldBuilder, MechanismBench
 │   ├── Control/            # Motor boundaries, PWM servos, driver station inputs
 │   ├── Core/               # Engine loop, SimulationWorld (1..6 robots), fixed-timestep scheduler, ECS Scene & Systems
 │   ├── Field/              # FieldSchema, FieldLoader, PieceManager, ScoringEngine, MatchController
@@ -232,6 +232,7 @@ Across all 3D viewports, CAD exports, and simulation dynamics:
 - [Limelight Guide](Docs/LimelightGuide.md) — sidecar `cameras[]`, pixel-only AprilTag/HSV/ONNX vision, pipeline FPS cap, latency ring buffer, MegaTag2 orientation, start-inactive/Turn On, per-camera visual tuning, validation sweeps, calibrator auto-fetch, NT4/MJPEG/web/REST surfaces.
 - [Contact Diagnostics Log](Docs/ContactDiagnostics.md) — Recording and reading the contact-force CSV in Main and Playground when something is pushing the robot.
 - [Sidecar Configurator & CAD Ingestion Guide](Docs/SidecarConfiguratorGuide.md) — Manual for defining mechanisms, collision hulls, joint limits, and sensor wiring (copy of [Configurator/README.md](FRCBananaSim/Source/Tools/Configurator/README.md)).
+- [MechanismBench Guide](Docs/MechanismBenchGuide.md) — Isolated 1..N mechanism testing bench, Mechanism-Only sidecar workflow, and configurable multi-shape game-element spawner (copy of [MechanismBench/README.md](FRCBananaSim/Source/Tools/MechanismBench/README.md)).
 - [Fusion 360 Add-in Guide](Docs/FusionAddinGuide.md) — Script for exporting CAD assemblies into Schema v1 `manifest.json` (copy of [FusionAddin/README.md](FusionAddin/README.md)).
 
 ---

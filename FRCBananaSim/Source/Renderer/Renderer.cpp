@@ -270,6 +270,86 @@ namespace FRCBananaSim::Renderer
             return v;
         }
 
+        std::vector<GlbVertex> GenerateCone(int segments = 20)
+        {
+            std::vector<GlbVertex> v;
+            const float radius = 0.5f;
+            const float halfHeight = 0.5f;
+            const float slopeLen = std::sqrt(radius * radius + 1.0f);
+            const float nRad = 1.0f / slopeLen;
+            const float nUp = radius / slopeLen;
+
+            for (int j = 0; j < segments; ++j)
+            {
+                const float u0 = static_cast<float>(j) / segments;
+                const float u1 = static_cast<float>(j + 1) / segments;
+                const float theta0 = 2.0f * kPi * u0;
+                const float theta1 = 2.0f * kPi * u1;
+                const float c0 = std::cos(theta0), s0 = std::sin(theta0);
+                const float c1 = std::cos(theta1), s1 = std::sin(theta1);
+                const float cm = std::cos(0.5f * (theta0 + theta1));
+                const float sm = std::sin(0.5f * (theta0 + theta1));
+
+                glm::vec3 n0 = glm::normalize(glm::vec3(c0 * nRad, nUp, s0 * nRad));
+                glm::vec3 n1 = glm::normalize(glm::vec3(c1 * nRad, nUp, s1 * nRad));
+                glm::vec3 nApex = glm::normalize(glm::vec3(cm * nRad, nUp, sm * nRad));
+                glm::vec3 p0(c0 * radius, -halfHeight, s0 * radius);
+                glm::vec3 p1(c1 * radius, -halfHeight, s1 * radius);
+                glm::vec3 apex(0.0f, halfHeight, 0.0f);
+
+                PushTri(v,
+                    GlbVertex{ p0, n0, {u0,0}, {u0,0}, {1,0,0,1}, {1,1,1,1} },
+                    GlbVertex{ p1, n1, {u1,0}, {u1,0}, {1,0,0,1}, {1,1,1,1} },
+                    GlbVertex{ apex, nApex, {0.5f * (u0 + u1), 1}, {0.5f * (u0 + u1), 1}, {1,0,0,1}, {1,1,1,1} });
+
+                PushTri(v,
+                    GlbVertex{ {0, -halfHeight, 0}, {0,-1,0}, {0.5f,0.5f}, {0.5f,0.5f}, {1,0,0,1}, {1,1,1,1} },
+                    GlbVertex{ p1, {0,-1,0}, {c1 * 0.5f + 0.5f, s1 * 0.5f + 0.5f}, {0,0}, {1,0,0,1}, {1,1,1,1} },
+                    GlbVertex{ p0, {0,-1,0}, {c0 * 0.5f + 0.5f, s0 * 0.5f + 0.5f}, {0,0}, {1,0,0,1}, {1,1,1,1} });
+            }
+            return v;
+        }
+
+        std::vector<GlbVertex> GenerateTorus(int majorSegs = 28, int minorSegs = 14)
+        {
+            std::vector<GlbVertex> v;
+            // Unit torus in XZ plane: outer diameter = 1.0 (R=0.5), Y height = 1.0 ([-0.5, +0.5]).
+            // Default inner/outer ratio ~ 10/14 (matches FRC Note ring proportions).
+            const float tubeRxz = 0.08f;
+            const float centerR = 0.5f - tubeRxz;
+            const float tubeRy = 0.5f;
+
+            auto pt = [&](float theta, float phi) -> GlbVertex
+            {
+                const float ct = std::cos(theta), st = std::sin(theta);
+                const float cp = std::cos(phi), sp = std::sin(phi);
+                const float r = centerR + tubeRxz * cp;
+                const glm::vec3 pos(r * ct, tubeRy * sp, r * st);
+                const glm::vec3 norm = glm::normalize(glm::vec3(cp * ct / tubeRxz, sp / tubeRy, cp * st / tubeRxz));
+                const float u = theta / (2.0f * kPi);
+                const float vv = phi / (2.0f * kPi);
+                return GlbVertex{ pos, norm, {u, vv}, {u, vv}, {-st, 0.0f, ct, 1.0f}, {1,1,1,1} };
+            };
+
+            for (int i = 0; i < majorSegs; ++i)
+            {
+                const float t0 = 2.0f * kPi * static_cast<float>(i) / majorSegs;
+                const float t1 = 2.0f * kPi * static_cast<float>(i + 1) / majorSegs;
+                for (int j = 0; j < minorSegs; ++j)
+                {
+                    const float p0 = 2.0f * kPi * static_cast<float>(j) / minorSegs;
+                    const float p1 = 2.0f * kPi * static_cast<float>(j + 1) / minorSegs;
+                    const GlbVertex v00 = pt(t0, p0);
+                    const GlbVertex v10 = pt(t1, p0);
+                    const GlbVertex v11 = pt(t1, p1);
+                    const GlbVertex v01 = pt(t0, p1);
+                    PushTri(v, v00, v10, v11);
+                    PushTri(v, v00, v11, v01);
+                }
+            }
+            return v;
+        }
+
         void BindGlbVertexAndInstanceAttribs(GLuint vertexVbo, GLuint instanceVbo)
         {
             glBindBuffer(GL_ARRAY_BUFFER, vertexVbo);
@@ -1850,6 +1930,8 @@ namespace FRCBananaSim::Renderer
             primitives[PrimitiveShape::Plane] = UploadPrimitiveMesh(GeneratePlane());
             primitives[PrimitiveShape::Cylinder] = UploadPrimitiveMesh(GenerateCylinderY());
             primitives[PrimitiveShape::CylinderX] = UploadPrimitiveMesh(GenerateCylinderX());
+            primitives[PrimitiveShape::Cone] = UploadPrimitiveMesh(GenerateCone());
+            primitives[PrimitiveShape::Torus] = UploadPrimitiveMesh(GenerateTorus());
 
             glGenVertexArrays(1, &debugLineVao);
             glGenBuffers(1, &debugLineVbo);

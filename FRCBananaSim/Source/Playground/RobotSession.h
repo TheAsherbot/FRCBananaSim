@@ -24,6 +24,7 @@
 #include "Bridge/SharedMemoryBridge.h"
 #include "Control/SimControlBoundary.h"
 #include "Core/ECS/Core/Scene.h"
+#include "Core/ECS/Components/HierarchyComponent.h"
 #include "Core/ECS/Components/TransformComponent.h"
 #include "Interaction/Components/GamePieceComponent.h"
 #include "Physics/Components/ColliderComponent.h"
@@ -614,21 +615,43 @@ namespace FRCBananaSim::Session
         float friction = 0.85f;
         float restitution = 0.35f;
         double complianceK = 45000.0;
-        std::string shape = "Sphere"; // Sphere|Box|Cylinder|Capsule
+        std::string shape = "Sphere"; // Sphere|Box|Cylinder|Capsule|Cone|Torus
         glm::vec3 sizeM{0.0f, 0.0f, 0.0f};
         glm::vec3 colorRgb{1.00f, 0.50f, 0.05f};
         std::string name = "Ball6Inch";
         bool spawnAsleep = false;
+        float gravityFactor = 1.0f;
+        bool aerodynamicsEnabled = true;
+        glm::quat initialRotation{ 1.0f, 0.0f, 0.0f, 0.0f };
+        glm::vec3 initialAngularVelocity{ 0.0f, 0.0f, 0.0f };
+        double dragCoefficientCd = 0.47;
+        double liftSlopeClAlpha = 0.12;
+        double innerRadiusM = 0.0; ///< Optional inner radius for Torus/Ring pieces (m)
         // Compound piece primitives (cone/indented prism); empty
         // = single primitive from shape/size above.
         std::vector<Field::PieceSubShape> subShapes;
     };
 
+    inline BallParams BallParamsFromPieceType(const Field::PieceType& pt)
+    {
+        BallParams p;
+        p.name = pt.name.empty() ? pt.id : pt.name;
+        p.shape = pt.shape.empty() ? "Sphere" : pt.shape;
+        p.diameterM = static_cast<float>(pt.diameterM > 0.0 ? pt.diameterM : 0.15);
+        p.sizeM = glm::vec3(pt.EffectiveSizeM());
+        p.massKg = static_cast<float>(pt.massKg > 0.0 ? pt.massKg : 0.22);
+        p.friction = static_cast<float>(pt.friction);
+        p.restitution = static_cast<float>(pt.restitution);
+        p.complianceK = pt.complianceK > 0.0 ? pt.complianceK : 45000.0;
+        p.colorRgb = glm::vec3(pt.colorRgb);
+        p.subShapes = pt.subShapes;
+        return p;
+    }
+
     /**
-     * @brief Create a game-piece ball and register it with the robot's
-     * physics system (external entity), so roller contact, flight, and
-     * Jolt stepping see it in both executables. Callers keep their own
-     * tracking (trails, shot records) around the returned entity.
+     * @brief Create a game-piece entity (ball, box, cylinder, capsule, cone, torus, or compound sub-shapes)
+     * and register it with the robot's physics system (external entity), so roller contact, flight, and
+     * Jolt stepping see it in both executables. Callers keep their own tracking around the returned entity.
      */
     inline Core::ECS::Core::Entity SpawnGamePieceBall(
         Core::ECS::Core::Scene& scene, Robot::AssembledRobot& robot,
@@ -643,18 +666,25 @@ namespace FRCBananaSim::Session
             params.sizeM.y > 0 ? params.sizeM.y : params.diameterM,
             params.sizeM.z > 0 ? params.sizeM.z : params.diameterM};
         const float radiusM = 0.5f * std::max(sizeNwu.x, sizeNwu.y);
+        const bool hasSubShapes = !params.subShapes.empty();
         auto ball = scene.CreateEntity();
         AttachTransforms(scene, ball, pos,
-                         glm::vec3(sizeNwu.y, sizeNwu.z, sizeNwu.x));
+                         hasSubShapes ? glm::vec3(1.0f) : glm::vec3(sizeNwu.y, sizeNwu.z, sizeNwu.x),
+                         params.initialRotation);
 
-        if (attachVisuals)
+        auto toPrimitiveShape = [](const std::string& shapeName)
+        {
+            if (shapeName == "Box" || shapeName == "Wedge") return Renderer::Components::PrimitiveShape::Cube;
+            if (shapeName == "Cylinder" || shapeName == "Capsule") return Renderer::Components::PrimitiveShape::Cylinder;
+            if (shapeName == "Cone" || shapeName == "Frustum") return Renderer::Components::PrimitiveShape::Cone;
+            if (shapeName == "Torus") return Renderer::Components::PrimitiveShape::Torus;
+            return Renderer::Components::PrimitiveShape::Sphere;
+        };
+
+        if (attachVisuals && !hasSubShapes)
         {
             Renderer::Components::MeshComponent mesh;
-            mesh.shape = params.shape == "Box"
-                ? Renderer::Components::PrimitiveShape::Cube
-                : (params.shape == "Cylinder" || params.shape == "Capsule")
-                ? Renderer::Components::PrimitiveShape::Cylinder
-                : Renderer::Components::PrimitiveShape::Sphere;
+            mesh.shape = toPrimitiveShape(params.shape);
             mesh.color = params.colorRgb;
             scene.AddComponent(ball, mesh);
         }
@@ -662,7 +692,7 @@ namespace FRCBananaSim::Session
         RigidBodyComponent rb;
         rb.motionType = BodyMotionType::Dynamic;
         rb.mass = params.massKg;
-        rb.gravityFactor = 1.0f;
+        rb.gravityFactor = params.gravityFactor;
         rb.linearDamping = 0.01f;
         rb.angularDamping = 0.30f;
         rb.friction = std::min(params.friction, kFieldFriction);
@@ -673,6 +703,7 @@ namespace FRCBananaSim::Session
         rb.allowSleeping = true;
         rb.spawnAsleep = params.spawnAsleep;
         rb.linearVelocity = velocity;
+        rb.angularVelocity = params.initialAngularVelocity;
         scene.AddComponent(ball, rb);
 
         ColliderComponent col;
@@ -685,13 +716,51 @@ namespace FRCBananaSim::Session
             col.radius = radiusM;
             col.halfHeight = std::max(0.001f, sizeNwu.z * 0.5f -
                 (params.shape == "Capsule" ? radiusM : 0.0f));
+        } else if (params.shape == "Cone") {
+            col.shape = ColliderShape::ConvexHull;
+            const float hh = std::max(0.001f, sizeNwu.z * 0.5f);
+            for (int k = 0; k < 10; ++k) {
+                const float a = k * 0.62831853f;
+                col.hullPoints.push_back({ radiusM * std::cos(a), -hh, radiusM * std::sin(a) });
+                col.hullPoints.push_back({ 0.002f * std::cos(a),  hh, 0.002f * std::sin(a) });
+            }
+        } else if (params.shape == "Torus" && !hasSubShapes) {
+            // Annular 12-segment compound ring preserving inner hole & outer diameter
+            const float outerR = std::max(0.02f, radiusM);
+            const float innerR = (params.innerRadiusM > 0.0 && params.innerRadiusM < outerR * 0.92)
+                ? static_cast<float>(params.innerRadiusM)
+                : outerR * 0.68f;
+            const float midR = 0.5f * (outerR + innerR);
+            const float radialHalf = std::max(0.004f, 0.5f * (outerR - innerR));
+            const float halfThick = std::max(0.004f, sizeNwu.z * 0.5f);
+            constexpr int kRingSegs = 12;
+            const float chordHalf = midR * std::tan(3.14159265f / static_cast<float>(kRingSegs)) * 1.05f;
+            for (int s = 0; s < kRingSegs; ++s) {
+                const float theta = (2.0f * 3.14159265f * static_cast<float>(s)) / static_cast<float>(kRingSegs);
+                ColliderPrimitive prim;
+                prim.shape = ColliderShape::Box;
+                prim.boxHalfExtents = glm::vec3(radialHalf, halfThick, chordHalf);
+                prim.localOffset = glm::vec3(midR * std::cos(theta), 0.0f, midR * std::sin(theta));
+                prim.localRotation = glm::angleAxis(-theta, glm::vec3(0.0f, 1.0f, 0.0f));
+                if (s == 0) {
+                    col.shape = prim.shape;
+                    col.boxHalfExtents = prim.boxHalfExtents;
+                    col.localOffset = prim.localOffset;
+                    col.localRotation = prim.localRotation;
+                } else {
+                    col.subColliders.push_back(prim);
+                }
+            }
         } else {
             col.shape = ColliderShape::Sphere;
             col.radius = 0.5f * sizeNwu.z;
         }
-        if (!params.subShapes.empty()) {
+        if (hasSubShapes) {
             // Compound body: first sub-shape is primary, rest are
             // sub-colliders; gripper contact sees the real indents.
+            if (attachVisuals) {
+                scene.AddComponent(ball, Core::ECS::Components::HierarchyComponent{});
+            }
             bool first = true;
             for (const auto& sub : params.subShapes) {
                 ColliderPrimitive prim;
@@ -746,21 +815,43 @@ namespace FRCBananaSim::Session
                 } else {
                     col.subColliders.push_back(prim);
                 }
+                if (attachVisuals) {
+                    auto child = scene.CreateEntity();
+                    glm::vec3 visScale = sz;
+                    if (sub.shape == "Sphere") {
+                        visScale = glm::vec3(static_cast<float>(sub.radiusM) * 2.0f);
+                    } else if (sub.shape == "Cylinder" || sub.shape == "Cone" || sub.shape == "Frustum") {
+                        const float rVis = static_cast<float>(std::max(sub.radiusM, sub.topRadiusM));
+                        visScale = glm::vec3(rVis * 2.0f, std::max(0.002f, sz.y), rVis * 2.0f);
+                    }
+                    AttachTransforms(scene, child, off, visScale, prim.localRotation);
+                    Core::ECS::Components::HierarchyComponent childHc;
+                    childHc.parent = ball;
+                    scene.AddComponent(child, childHc);
+                    if (auto* parentHc = scene.GetComponent<Core::ECS::Components::HierarchyComponent>(ball)) {
+                        parentHc->children.push_back(child);
+                    }
+                    Renderer::Components::MeshComponent subMesh;
+                    subMesh.shape = toPrimitiveShape(sub.shape);
+                    subMesh.color = params.colorRgb;
+                    scene.AddComponent(child, subMesh);
+                }
             }
         }
         scene.AddComponent(ball, col);
 
         Interaction::Components::GamePieceComponent gp;
         gp.state = Interaction::Components::GamePieceState::Free;
+        gp.aerodynamicsEnabled = params.aerodynamicsEnabled;
         gp.spec.name = params.name;
         gp.spec.outerRadiusM = static_cast<double>(radiusM);
-        gp.spec.innerRadiusM = 0.0;
+        gp.spec.innerRadiusM = params.innerRadiusM;
         gp.spec.thicknessM = static_cast<double>(sizeNwu.z);
         gp.spec.massKg = static_cast<double>(params.massKg);
         gp.spec.crossSectionalAreaM2 = 3.141592653589793 *
             static_cast<double>(radiusM) * static_cast<double>(radiusM);
-        gp.spec.dragCoefficientCd = 0.47;
-        gp.spec.liftSlopeClAlpha = 0.12;
+        gp.spec.dragCoefficientCd = params.dragCoefficientCd;
+        gp.spec.liftSlopeClAlpha = params.liftSlopeClAlpha;
         gp.spec.complianceK = params.complianceK;
         gp.spec.restitutionE = static_cast<double>(params.restitution);
         gp.spec.surfaceFriction = static_cast<double>(params.friction);

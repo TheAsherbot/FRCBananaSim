@@ -177,6 +177,23 @@ namespace FRCBananaSim::Interaction::Systems
             }
 
             // 3. Evaluate Aerodynamics (Quadratic Drag & Magnus Lift)
+            if (!piece->aerodynamicsEnabled)
+            {
+                if (piece->state != GamePieceState::Free)
+                {
+                    piece->stateTimer += dt;
+                    const float speedSq = glm::dot(piece->linearVelocity, piece->linearVelocity);
+                    const float groundRestThreshold = static_cast<float>(piece->spec.thicknessM * 1.5);
+                    if ((worldPos.y <= groundRestThreshold && speedSq < 0.01f && piece->stateTimer > 0.15) ||
+                        (speedSq < 0.0025f && piece->stateTimer > 0.5))
+                    {
+                        piece->state = GamePieceState::Free;
+                        piece->stateTimer = 0.0;
+                    }
+                }
+                return !hasJoltBody || piece->muzzleCollisionMaskTicks > 0 || piece->state != GamePieceState::Free;
+            }
+
             const double Cd = piece->spec.dragCoefficientCd;
             const double area = piece->spec.crossSectionalAreaM2;
             const double ClAlpha = piece->spec.liftSlopeClAlpha;

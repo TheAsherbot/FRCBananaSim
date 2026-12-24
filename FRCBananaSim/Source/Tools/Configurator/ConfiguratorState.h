@@ -150,15 +150,10 @@ namespace FRCBananaSim::Tools::Configurator
         bool SetCameraParentLinkPreserveWorld(Robot::Schema::RobotCameraConfig& cam, const std::string& newParentLink);
 
         /**
-         * @brief One-click bootstrap feature: inspects manifest.json to auto-seed a complete starter sidecar.
-         *
-         * Generates:
-         * 1. 4-module Swerve Drivetrain configuration from CAD module instances.
-         * 2. 1-DOF Arm/Wrist mechanisms for revolute joints.
-         * 3. 1-DOF Elevator mechanisms for prismatic joints.
-         * 4. IMU sensor bound to root chassis link.
+         * @brief One-click bootstrap feature: inspects manifest.json to auto-seed a starter sidecar.
+         * @param includeSwerve True to seed a 4-module swerve drivetrain + IMU + bumpers; false for Mechanism-Only mode.
          */
-        void AutoGenerateStarterSidecar();
+        void AutoGenerateStarterSidecar(bool includeSwerve = true);
 
         /**
          * @brief Runs live diagnostic validation across CAN topologies, PWM channels, orphan joints, and differentials.

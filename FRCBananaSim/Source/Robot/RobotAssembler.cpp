@@ -162,7 +162,8 @@ namespace FRCBananaSim::Robot
         const Calibration::CalibrationSourceHashes* baseSourceHashes,
         Physics::Systems::PhysicsSystem* externalPhysicsSystem,
         uint32_t robotSlotIndex,
-        Interaction::Systems::FlightAerodynamicsSystem* externalFlightAeroSystem)
+        Interaction::Systems::FlightAerodynamicsSystem* externalFlightAeroSystem,
+        const AssembleOptions& options)
     {
         SIM_PROFILE_SCOPE("RobotAssembler::Assemble");
 
@@ -445,7 +446,7 @@ namespace FRCBananaSim::Robot
             // Only the chassis root is a Jolt dynamic/kinematic handoff body.
             // Mechanism links are kinematic colliders placed by forward
             // kinematics from ODE mechanism state; Jolt never drives them.
-            rb.motionType = link.isRoot
+            rb.motionType = (link.isRoot && !options.pinRootKinematic)
                 ? Physics::Components::BodyMotionType::Dynamic
                 : Physics::Components::BodyMotionType::Kinematic;
             rb.useMutableCompound = link.isRoot;
@@ -1895,7 +1896,9 @@ namespace FRCBananaSim::Robot
         }
 
         // 10. Configure Swerve Drivetrain Subsystem & Attach SwerveChassisComponent
-        if (sidecar.swerve.modules.size() == Control::SWERVE_MODULE_COUNT && result.chassisEntity != Core::ECS::Core::invalidEntity)
+        if (!options.disableSwerve &&
+            sidecar.swerve.modules.size() == Control::SWERVE_MODULE_COUNT &&
+            result.chassisEntity != Core::ECS::Core::invalidEntity)
         {
             result.swerveSystem = std::make_shared<Drivetrain::Systems::SwerveDriveSystem>(scene, joltContext);
             result.swerveSystem->SetChassisEntity(result.chassisEntity);
