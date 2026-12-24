@@ -27,6 +27,7 @@
 #include "Renderer/Renderer.h"
 #include "Renderer/Scene/FieldVisualBuilder.h"
 #include "Robot/LinkFrame.h"
+#include "Tools/Shared/DirectInputWidgets.h"
 #include "Robot/Mechanisms/Components/ArmComponent.h"
 #include "Robot/Mechanisms/Components/DifferentialComponent.h"
 #include "Robot/Mechanisms/Components/ElevatorComponent.h"
@@ -622,6 +623,8 @@ namespace FRCBananaSim::Tools::MechanismBench
         if (!scene_ || !assembledRobot_.isSuccess) return;
 
         auto& rec = piecePool_[nextPieceIdx_];
+        newestPieceIdx_ = nextPieceIdx_;
+        hasNewestPiece_ = true;
         nextPieceIdx_ = (nextPieceIdx_ + 1) % kMaxPieces;
         DestroyPieceEntity(rec.entity);
 
@@ -877,9 +880,32 @@ namespace FRCBananaSim::Tools::MechanismBench
     void MechanismBenchApp::FixedUpdate(double dt)
     {
         if (!scene_) return;
-        simTimeS_ += dt;
-
+        // Sidecar auto-reload keeps working while paused.
         UpdateSidecarWatcher(dt);
+
+        if (paused_)
+        {
+            while (queuedSteps_ > 0)
+            {
+                --queuedSteps_;
+                StepSimulation(dt);
+            }
+            return;
+        }
+
+        // Whole fixed steps only: speed changes how many 5 ms steps run
+        // per tick, never the step size, so physics stays identical.
+        speedCredit_ += simSpeed_;
+        int steps = static_cast<int>(speedCredit_);
+        speedCredit_ -= steps;
+        steps = std::min(steps, 20); // cap catch-up at 4x of a 200 Hz tick
+        for (int i = 0; i < steps; ++i)
+            StepSimulation(dt);
+    }
+
+    void MechanismBenchApp::StepSimulation(double dt)
+    {
+        simTimeS_ += dt;
 
         if (assembledRobot_.isSuccess)
         {
@@ -956,6 +982,22 @@ namespace FRCBananaSim::Tools::MechanismBench
         }
         prevSpaceDown_ = spaceDown;
 
+        if (window && !io.WantCaptureKeyboard)
+        {
+            static bool prevPauseDown = false;
+            const bool pauseDown = glfwGetKey(window, GLFW_KEY_P) == GLFW_PRESS;
+            if (pauseDown && !prevPauseDown) paused_ = !paused_;
+            prevPauseDown = pauseDown;
+            static bool prevStepDown = false;
+            const bool stepDown = glfwGetKey(window, GLFW_KEY_PERIOD) == GLFW_PRESS;
+            if (stepDown && !prevStepDown)
+            {
+                paused_ = true;
+                QueueSteps(1);
+            }
+            prevStepDown = stepDown;
+        }
+
         if (fieldLoaded_ && renderer_ && hideSolidMeshes_ != lastHideSolidMeshes_)
             RebuildFieldVisuals();
 
@@ -1012,6 +1054,71 @@ namespace FRCBananaSim::Tools::MechanismBench
                 }
             }
         }
+
+
+            // Field colliders are Jolt bodies, not ECS entities: draw them
+            // from the manifest with the same NWU->engine transform the
+            // physics bodies use, so "show all colliders" really is all.
+            if (showPhysicsColliders_ && fieldLoaded_)
+            {
+                const glm::vec3 fc(0.95f, 0.45f, 0.85f);
+                auto engLocal = [](const glm::dvec3& v) {
+                    return glm::vec3(static_cast<float>(v.y), static_cast<float>(v.z), static_cast<float>(v.x));
+                };
+                for (const auto& c : fieldManifest_.colliders)
+                {
+                    if (c.hidden) continue;
+                    const glm::dvec3 e = Field::FieldCoords::WpiNwuToEngine(
+                        c.centerM, fieldManifest_.fieldLengthM, fieldManifest_.fieldWidthM);
+                    const glm::vec3 center(static_cast<float>(e.x), static_cast<float>(e.y), static_cast<float>(e.z));
+                    glm::quat rot = glm::angleAxis(glm::radians(static_cast<float>(c.yawDeg)), glm::vec3(0, 1, 0))
+                        * glm::angleAxis(glm::radians(static_cast<float>(-c.pitchDeg)), glm::vec3(1, 0, 0))
+                        * glm::angleAxis(glm::radians(static_cast<float>(c.rollDeg)), glm::vec3(0, 0, 1));
+                    const glm::dvec3 h = c.halfExtentsM;
+                    if (c.shape == "Compound" && !c.subHullsM.empty())
+                    {
+                        for (const auto& part : c.subHullsM)
+                        {
+                            std::vector<glm::vec3> pts;
+                            for (const auto& v : part) pts.push_back(engLocal(v));
+                            if (pts.size() >= 4)
+                                Utils::DebugDraw::ConvexHull(center, rot, pts, fc, true);
+                        }
+                    }
+                    else if (c.shape == "Hull" && c.hullVerticesM.size() >= 4)
+                    {
+                        std::vector<glm::vec3> pts;
+                        for (const auto& v : c.hullVerticesM) pts.push_back(engLocal(v));
+                        Utils::DebugDraw::ConvexHull(center, rot, pts, fc, true);
+                    }
+                    else if (c.shape == "Wedge" || c.shape == "Ramp")
+                    {
+                        std::vector<glm::vec3> pts = {
+                            engLocal({-h.x, -h.y, -h.z}), engLocal({h.x, -h.y, -h.z}),
+                            engLocal({h.x, h.y, -h.z}),   engLocal({-h.x, h.y, -h.z}),
+                            engLocal({h.x, -h.y, h.z}),   engLocal({h.x, h.y, h.z}) };
+                        Utils::DebugDraw::ConvexHull(center, rot, pts, fc, true);
+                    }
+                    else if (c.shape == "Cylinder" || c.shape == "Capsule" || c.shape == "Bar")
+                    {
+                        if (c.shape == "Bar")
+                            rot = rot * glm::angleAxis(1.5707963f, glm::vec3(0, 0, 1));
+                        const float r = static_cast<float>(c.radiusM > 0 ? c.radiusM : std::max(h.x, h.y));
+                        const float hh = static_cast<float>(c.halfHeightM > 0 ? c.halfHeightM : h.z);
+                        Utils::DebugDraw::Cylinder(center, rot, r, hh, fc, 16, true);
+                    }
+                    else if (c.shape == "Sphere")
+                    {
+                        const float r = static_cast<float>(c.radiusM > 0 ? c.radiusM : std::max({h.x, h.y, h.z}));
+                        Utils::DebugDraw::Sphere(center, r, fc, 16, true);
+                    }
+                    else
+                    {
+                        Utils::DebugDraw::OrientedBox(center, rot,
+                            glm::vec3(static_cast<float>(h.y), static_cast<float>(h.z), static_cast<float>(h.x)), fc);
+                    }
+                }
+            }
 
         if (showActiveRollers_)
         {
@@ -1114,8 +1221,105 @@ namespace FRCBananaSim::Tools::MechanismBench
         return LoadRobotFromPaths(paths);
     }
 
+
+    void MechanismBenchApp::RenderSimulationUI()
+    {
+        ImGui::SetNextWindowPos(ImVec2(430.0f, 12.0f), ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowSize(ImVec2(340.0f, 0.0f), ImGuiCond_FirstUseEver);
+        ImGui::Begin("Simulation", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
+
+        if (ImGui::Button(paused_ ? "Resume" : "Pause"))
+            paused_ = !paused_;
+        ImGui::SameLine();
+        if (ImGui::Button("Step 1"))
+        {
+            paused_ = true;
+            QueueSteps(1);
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Step 10"))
+        {
+            paused_ = true;
+            QueueSteps(10);
+        }
+        ImGui::SameLine();
+        ImGui::Text("t = %.3f s%s", simTimeS_, paused_ ? " (paused)" : "");
+
+        float speed = static_cast<float>(simSpeed_);
+        if (Widgets::SliderWithDirectInput("Sim Speed (x)", &speed, 0.05f, 4.0f, "%.2fx", 170.0f))
+            simSpeed_ = speed;
+        const float presets[] = { 0.1f, 0.25f, 0.5f, 1.0f, 2.0f };
+        for (float preset : presets)
+        {
+            char label[16];
+            snprintf(label, sizeof(label), "%.2gx", static_cast<double>(preset));
+            if (ImGui::SmallButton(label))
+                simSpeed_ = preset;
+            ImGui::SameLine();
+        }
+        ImGui::NewLine();
+
+        bool showAll = showPhysicsColliders_ && showActiveRollers_;
+        if (ImGui::Checkbox("Show All Colliders", &showAll))
+        {
+            showPhysicsColliders_ = showAll;
+            showActiveRollers_ = showAll;
+        }
+        ImGui::TextDisabled("Robot + pieces + rollers + field colliders.");
+
+        if (ImGui::CollapsingHeader("Newest Game Element", ImGuiTreeNodeFlags_DefaultOpen))
+        {
+            const SpawnedPieceRecord* newest = nullptr;
+            if (hasNewestPiece_ && newestPieceIdx_ < piecePool_.size() &&
+                piecePool_[newestPieceIdx_].active)
+                newest = &piecePool_[newestPieceIdx_];
+            const auto* gp = (newest && scene_)
+                ? scene_->GetComponent<Interaction::Components::GamePieceComponent>(newest->entity)
+                : nullptr;
+            if (newest && gp)
+            {
+                const glm::vec3 v = gp->linearVelocity;
+                const glm::vec3 w = gp->angularVelocity;
+                ImGui::Text("%s", newest->name.c_str());
+                ImGui::Text("Linear vel:  %.2f, %.2f, %.2f m/s", v.x, v.y, v.z);
+                ImGui::Text("Speed: %.2f m/s", glm::length(v));
+                ImGui::Text("Angular vel: %.1f, %.1f, %.1f rad/s", w.x, w.y, w.z);
+                ImGui::Text("Spin: %.0f RPM", glm::length(w) * 60.0f / 6.2831853f);
+            }
+            else
+            {
+                ImGui::TextDisabled("No game element spawned yet.");
+            }
+        }
+
+        if (ImGui::CollapsingHeader("Mechanism Velocities", ImGuiTreeNodeFlags_DefaultOpen))
+        {
+            if (controlPanel_.Entries().empty())
+                ImGui::TextDisabled("No mechanisms selected.");
+            for (const auto& e : controlPanel_.Entries())
+            {
+                auto it = assembledRobot_.mechanismEntities.find(e.name);
+                if (it == assembledRobot_.mechanismEntities.end() || !scene_) continue;
+                if (const auto* fw = scene_->GetComponent<Robot::Mechanisms::Components::FlywheelComponent>(it->second))
+                    ImGui::Text("%s: %.0f RPM (%.1f rad/s)", e.name.c_str(),
+                        fw->angularVelocityRpm, fw->angularVelocityRadPerSec);
+                else if (const auto* arm = scene_->GetComponent<Robot::Mechanisms::Components::ArmComponent>(it->second))
+                    ImGui::Text("%s: %.1f deg/s (%.2f rad/s)", e.name.c_str(),
+                        glm::degrees(arm->currentVelocityRadPerSec), arm->currentVelocityRadPerSec);
+                else if (const auto* elev = scene_->GetComponent<Robot::Mechanisms::Components::ElevatorComponent>(it->second))
+                    ImGui::Text("%s: %.2f m/s", e.name.c_str(), elev->totalCarriageVelocityMps);
+                else if (const auto* diff = scene_->GetComponent<Robot::Mechanisms::Components::DifferentialComponent>(it->second))
+                    ImGui::Text("%s: %.1f, %.1f deg/s", e.name.c_str(),
+                        glm::degrees(diff->jointVelocitiesRadS.x),
+                        glm::degrees(diff->jointVelocitiesRadS.y));
+            }
+        }
+        ImGui::End();
+    }
+
     void MechanismBenchApp::RenderUI()
     {
+        RenderSimulationUI();
         if (scene_) RenderFieldUI();
         BenchAppCallbacks ctrlCb;
         ctrlCb.openRobotFolder = [this](const std::string& folder) { LoadRobotFolder(folder); };

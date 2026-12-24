@@ -82,6 +82,13 @@ namespace FRCBananaSim::Tools::MechanismBench
         void Shutdown();
 
         void FixedUpdate(double dt);
+        // Simulation transport: pause, slow/fast motion, single-step.
+        void SetPaused(bool paused) { paused_ = paused; }
+        bool IsPaused() const { return paused_; }
+        void SetSimSpeed(double speed) { simSpeed_ = speed; }
+        double SimSpeed() const { return simSpeed_; }
+        void QueueSteps(int steps) { queuedSteps_ += steps; }
+        double SimTimeS() const { return simTimeS_; }
         void RenderUpdate(const Renderer::Camera& camera, GLFWwindow* window, double dt);
         void RenderDebugVisuals();
         void RenderUI();
@@ -111,6 +118,8 @@ namespace FRCBananaSim::Tools::MechanismBench
         void RebuildFieldVisuals();
         void FocusCameraOnField();
         void RenderFieldUI();
+        void RenderSimulationUI();
+        void StepSimulation(double dt);
         void CreateOrDestroyGround();
         void UpdateMountPose();
         void UpdateSidecarWatcher(double dt);
@@ -193,6 +202,12 @@ namespace FRCBananaSim::Tools::MechanismBench
         bool hasLastSidecarWriteTime_ = false;
 
         double simTimeS_ = 0.0;
+        bool paused_ = false;
+        double simSpeed_ = 1.0;
+        double speedCredit_ = 0.0;
+        int queuedSteps_ = 0;
+        size_t newestPieceIdx_ = 0;
+        bool hasNewestPiece_ = false;
         std::vector<SpawnedPieceRecord> piecePool_;
         size_t nextPieceIdx_ = 0;
 
