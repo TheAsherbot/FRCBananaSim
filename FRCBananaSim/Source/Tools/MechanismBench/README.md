@@ -27,7 +27,9 @@
    - The field is centered on the bench origin; use **Mount Offset** to place the mechanism where it would sit on the field, and **Focus Field** to frame mechanism + field. Loading from the Field Reference window focuses the camera once; loading a preset does not move it.
    - Field pieces are **not** auto-spawned and scoring/match logic does not run — the bench spawner owns pieces. Loading a field also selects that pack in the spawner and applies its first piece type. **Unload Field** removes the visuals and collider bodies.
    - While a field is loaded it replaces the bench carpet floor (no double ground); unloading restores the Carpet Floor toggle. The loaded field is saved in `.bench.json` presets; old presets without a field load as before.
-6. **Live ImPlot Telemetry & Bench Presets**:
+6. **Direct Value Entry on Every Slider**:
+   - Right-click (or double-click / Ctrl+Click) any numeric slider in the left or right panels to type an exact value, including unit expressions like `4in`, `45deg`, or `(12in + 4cm)/2`, exactly like the SidecarConfigurator. Both tools share the same widget code.
+7. **Live ImPlot Telemetry & Bench Presets**:
    - Real-time plots for mechanism position/angle, velocity/RPM, and motor current, live beam-break/limit-switch/encoder states, projectile exit speed & carry distance, and `.bench.json` preset save/load.
 
 ---

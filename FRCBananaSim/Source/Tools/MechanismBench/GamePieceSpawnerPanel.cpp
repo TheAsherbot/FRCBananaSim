@@ -17,6 +17,7 @@
 
 #include <GLFW/glfw3.h>
 #include <glm/gtc/matrix_inverse.hpp>
+#include "Tools/Shared/DirectInputWidgets.h"
 #include <imgui/imgui.h>
 
 #include <algorithm>
@@ -398,8 +399,8 @@ namespace FRCBananaSim::Tools::MechanismBench
             ImGui::Checkbox("Continuous Auto-Feed", &sp.autoFeed);
 
             ImGui::PushItemWidth(availW * 0.50f);
-            ImGui::SliderInt("Burst Count", &sp.burstCount, 1, 30);
-            ImGui::SliderFloat("Feed Interval (s)", &sp.burstIntervalS, 0.05f, 2.0f, "%.2f s");
+            Widgets::SliderIntWithDirectInput("Burst Count", &sp.burstCount, 1, 30, 170.0f);
+            Widgets::SliderWithDirectInput("Feed Interval (s)", &sp.burstIntervalS, 0.05f, 2.0f, "%.2f s", 170.0f);
             ImGui::PopItemWidth();
         }
 
@@ -409,8 +410,8 @@ namespace FRCBananaSim::Tools::MechanismBench
             ImGui::Checkbox("Shift + Left-Click in 3D to Place Spawn", &shiftClickPlacementEnabled);
 
             ImGui::PushItemWidth(availW * 0.58f);
-            ImGui::DragFloat3("Spawn XYZ (m)", &sp.positionEngine.x, 0.01f, -5.0f, 5.0f, "%.3f");
-            ImGui::DragFloat3("Orientation Y/P/R (deg)", &sp.orientationDeg.x, 1.0f, -180.0f, 180.0f, "%.1f");
+            Widgets::SliderFloat3WithDirectInput("Spawn XYZ (m)", &sp.positionEngine.x, -5.0f, 5.0f, "%.3f");
+            Widgets::SliderFloat3WithDirectInput("Orientation Y/P/R (deg)", &sp.orientationDeg.x, -180.0f, 180.0f, "%.1f");
 
             if (ImGui::SmallButton("Aim at Mechanism Center") && callbacks.getMechanismFocusCenter)
             {
@@ -441,21 +442,21 @@ namespace FRCBananaSim::Tools::MechanismBench
             if (sp.usePolarVelocity)
             {
                 bool changed = false;
-                changed |= ImGui::SliderFloat("Launch Speed (m/s)", &sp.speedMps, 0.0f, 25.0f, "%.2f");
-                changed |= ImGui::SliderFloat("Azimuth (deg)", &sp.azimuthDeg, -180.0f, 180.0f, "%.1f");
-                changed |= ImGui::SliderFloat("Elevation (deg)", &sp.elevationDeg, -89.0f, 89.0f, "%.1f");
+                changed |= Widgets::SliderWithDirectInput("Launch Speed (m/s)", &sp.speedMps, 0.0f, 25.0f, "%.2f", 170.0f);
+                changed |= Widgets::SliderWithDirectInput("Azimuth (deg)", &sp.azimuthDeg, -180.0f, 180.0f, "%.1f", 170.0f);
+                changed |= Widgets::SliderWithDirectInput("Elevation (deg)", &sp.elevationDeg, -89.0f, 89.0f, "%.1f", 170.0f);
                 if (changed) SyncCartesianFromPolar(sp);
             }
             else
             {
-                if (ImGui::DragFloat3("Velocity XYZ (m/s)", &sp.velocityEngine.x, 0.05f, -25.0f, 25.0f, "%.2f"))
+                if (Widgets::SliderFloat3WithDirectInput("Velocity XYZ (m/s)", &sp.velocityEngine.x, -25.0f, 25.0f, "%.2f"))
                 {
                     SyncPolarFromCartesian(sp);
                 }
             }
 
-            ImGui::SliderFloat("Initial Spin (RPM)", &sp.spinRpm, -6000.0f, 6000.0f, "%.0f RPM");
-            ImGui::DragFloat3("Spin Axis (Local)", &sp.spinAxisLocal.x, 0.05f, -1.0f, 1.0f, "%.2f");
+            Widgets::SliderWithDirectInput("Initial Spin (RPM)", &sp.spinRpm, -6000.0f, 6000.0f, "%.0f RPM", 170.0f);
+            Widgets::SliderFloat3WithDirectInput("Spin Axis (Local)", &sp.spinAxisLocal.x, -1.0f, 1.0f, "%.2f");
             ImGui::PopItemWidth();
 
             ImGui::Separator();
@@ -464,7 +465,7 @@ namespace FRCBananaSim::Tools::MechanismBench
             {
                 ImGui::SameLine();
                 ImGui::SetNextItemWidth(availW * 0.40f);
-                ImGui::SliderFloat("Scale", &sp.gravityScale, 0.0f, 2.0f, "%.2fx");
+                Widgets::SliderWithDirectInput("Scale", &sp.gravityScale, 0.0f, 2.0f, "%.2fx", 170.0f);
             }
             ImGui::Checkbox("Apply Air Drag & Magnus Lift", &sp.aerodynamicsEnabled);
         }
@@ -567,7 +568,7 @@ namespace FRCBananaSim::Tools::MechanismBench
             if (sp.piece.shape == "Sphere")
             {
                 float d = sp.piece.sizeNwuM.x;
-                if (ImGui::SliderFloat("Diameter (m)", &d, 0.03f, 0.60f, "%.4f m"))
+                if (Widgets::SliderWithDirectInput("Diameter (m)", &d, 0.03f, 0.60f, "%.4f m", 170.0f))
                 {
                     sp.piece.sizeNwuM = glm::vec3(d);
                 }
@@ -576,27 +577,27 @@ namespace FRCBananaSim::Tools::MechanismBench
             {
                 float od = std::max(sp.piece.sizeNwuM.x, sp.piece.sizeNwuM.y);
                 float thick = sp.piece.sizeNwuM.z;
-                if (ImGui::SliderFloat("Outer Diam (m)", &od, 0.08f, 0.60f, "%.4f m"))
+                if (Widgets::SliderWithDirectInput("Outer Diam (m)", &od, 0.08f, 0.60f, "%.4f m", 170.0f))
                 {
                     sp.piece.sizeNwuM.x = od;
                     sp.piece.sizeNwuM.y = od;
                     sp.piece.innerRadiusM = std::min(sp.piece.innerRadiusM, od * 0.45f);
                 }
-                ImGui::SliderFloat("Inner Radius (m)", &sp.piece.innerRadiusM, 0.01f, std::max(0.02f, od * 0.45f), "%.4f m");
-                if (ImGui::SliderFloat("Thickness (m)", &thick, 0.01f, 0.25f, "%.4f m"))
+                Widgets::SliderWithDirectInput("Inner Radius (m)", &sp.piece.innerRadiusM, 0.01f, std::max(0.02f, od * 0.45f), "%.4f m", 170.0f);
+                if (Widgets::SliderWithDirectInput("Thickness (m)", &thick, 0.01f, 0.25f, "%.4f m", 170.0f))
                 {
                     sp.piece.sizeNwuM.z = thick;
                 }
             }
             else
             {
-                ImGui::DragFloat3("Size NWU X/Y/Z (m)", &sp.piece.sizeNwuM.x, 0.005f, 0.02f, 0.80f, "%.4f");
+                Widgets::SliderFloat3WithDirectInput("Size NWU X/Y/Z (m)", &sp.piece.sizeNwuM.x, 0.02f, 0.80f, "%.4f");
             }
 
-            ImGui::SliderFloat("Mass (kg)", &sp.piece.massKg, 0.02f, 2.0f, "%.3f kg");
-            ImGui::SliderFloat("Friction", &sp.piece.friction, 0.05f, 1.50f, "%.2f");
-            ImGui::SliderFloat("Restitution", &sp.piece.restitution, 0.0f, 0.95f, "%.2f");
-            ImGui::SliderFloat("Compliance K", &sp.piece.complianceK, 5000.0f, 150000.0f, "%.0f");
+            Widgets::SliderWithDirectInput("Mass (kg)", &sp.piece.massKg, 0.02f, 2.0f, "%.3f kg", 170.0f);
+            Widgets::SliderWithDirectInput("Friction", &sp.piece.friction, 0.05f, 1.50f, "%.2f", 170.0f);
+            Widgets::SliderWithDirectInput("Restitution", &sp.piece.restitution, 0.0f, 0.95f, "%.2f", 170.0f);
+            Widgets::SliderWithDirectInput("Compliance K", &sp.piece.complianceK, 5000.0f, 150000.0f, "%.0f", 170.0f);
             ImGui::ColorEdit3("Color", &sp.piece.colorRgb.x);
             ImGui::PopItemWidth();
 
@@ -614,15 +615,15 @@ namespace FRCBananaSim::Tools::MechanismBench
                     if (ImGui::Combo("Type", &sIdx, subShapes, IM_ARRAYSIZE(subShapes)))
                         sub.shape = subShapes[sIdx];
                     float off[3] = { (float)sub.offsetM.x, (float)sub.offsetM.y, (float)sub.offsetM.z };
-                    if (ImGui::DragFloat3("Offset NWU (m)", off, 0.005f, -0.5f, 0.5f, "%.3f"))
+                    if (Widgets::SliderFloat3WithDirectInput("Offset NWU (m)", off, -0.5f, 0.5f, "%.3f"))
                         sub.offsetM = { off[0], off[1], off[2] };
                     float sz[3] = { (float)sub.sizeM.x, (float)sub.sizeM.y, (float)sub.sizeM.z };
-                    if (ImGui::DragFloat3("Size NWU (m)", sz, 0.005f, 0.01f, 0.8f, "%.3f"))
+                    if (Widgets::SliderFloat3WithDirectInput("Size NWU (m)", sz, 0.01f, 0.8f, "%.3f"))
                         sub.sizeM = { sz[0], sz[1], sz[2] };
                     if (sub.shape == "Sphere" || sub.shape == "Cylinder" || sub.shape == "Cone" || sub.shape == "Frustum")
                     {
                         float r = (float)sub.radiusM;
-                        if (ImGui::DragFloat("Radius (m)", &r, 0.005f, 0.005f, 0.5f, "%.3f")) sub.radiusM = r;
+                        if (Widgets::SliderWithDirectInput("Radius (m)", &r, 0.005f, 0.5f, "%.3f", 170.0f)) sub.radiusM = r;
                     }
                     if (ImGui::SmallButton("Remove") && sp.piece.subShapes.size() > 1)
                     {

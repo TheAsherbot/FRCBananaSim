@@ -12,6 +12,7 @@
 #include "Robot/Mechanisms/Components/FlywheelComponent.h"
 #include "Robot/Mechanisms/Components/RollerComponent.h"
 
+#include "Tools/Shared/DirectInputWidgets.h"
 #include <imgui/imgui.h>
 #include <algorithm>
 #include <cmath>
@@ -489,8 +490,8 @@ namespace FRCBananaSim::Tools::MechanismBench
                 if (callbacks.toggleCarpetFloor) callbacks.toggleCarpetFloor();
             }
             ImGui::PushItemWidth(availW * 0.55f);
-            ImGui::SliderFloat3("Mount Offset XYZ (m)", &mountOffsetEngine.x, -1.0f, 2.0f, "%.3f");
-            ImGui::SliderFloat3("Mount Tilt Y/P/R (deg)", &mountTiltDeg.x, -90.0f, 90.0f, "%.1f");
+            Widgets::SliderFloat3WithDirectInput("Mount Offset XYZ (m)", &mountOffsetEngine.x, -1.0f, 2.0f, "%.3f");
+            Widgets::SliderFloat3WithDirectInput("Mount Tilt Y/P/R (deg)", &mountTiltDeg.x, -90.0f, 90.0f, "%.1f");
             ImGui::PopItemWidth();
             if (ImGui::SmallButton("Reset Mount"))
             {
@@ -567,7 +568,7 @@ namespace FRCBananaSim::Tools::MechanismBench
                 {
                     if (e.kind == MechControlKind::ServoPwm)
                     {
-                        ImGui::SliderFloat("Servo Position [0..1]", &e.servoNorm, 0.0f, 1.0f, "%.3f");
+                        Widgets::SliderWithDirectInput("Servo Position [0..1]", &e.servoNorm, 0.0f, 1.0f, "%.3f", 170.0f);
                     }
                     else if (e.kind == MechControlKind::Differential)
                     {
@@ -577,13 +578,13 @@ namespace FRCBananaSim::Tools::MechanismBench
                             e.mode = static_cast<MechManualMode>(mIdx);
                         if (e.mode == MechManualMode::DiffPitchRoll)
                         {
-                            ImGui::SliderFloat("Pitch Drive (V)", &e.diffPitchV, -12.0f, 12.0f, "%.2f V");
-                            ImGui::SliderFloat("Roll Drive (V)", &e.diffRollV, -12.0f, 12.0f, "%.2f V");
+                            Widgets::SliderWithDirectInput("Pitch Drive (V)", &e.diffPitchV, -12.0f, 12.0f, "%.2f V", 170.0f);
+                            Widgets::SliderWithDirectInput("Roll Drive (V)", &e.diffRollV, -12.0f, 12.0f, "%.2f V", 170.0f);
                         }
                         else
                         {
-                            ImGui::SliderFloat("Motor A (V)", &e.commandedVoltage, -12.0f, 12.0f, "%.2f V");
-                            ImGui::SliderFloat("Motor B (V)", &e.commandedVoltageB, -12.0f, 12.0f, "%.2f V");
+                            Widgets::SliderWithDirectInput("Motor A (V)", &e.commandedVoltage, -12.0f, 12.0f, "%.2f V", 170.0f);
+                            Widgets::SliderWithDirectInput("Motor B (V)", &e.commandedVoltageB, -12.0f, 12.0f, "%.2f V", 170.0f);
                         }
                         if (ImGui::SmallButton("Zero"))
                         {
@@ -602,7 +603,7 @@ namespace FRCBananaSim::Tools::MechanismBench
 
                         if (e.mode == MechManualMode::Voltage)
                         {
-                            ImGui::SliderFloat("Voltage (V)", &e.commandedVoltage, -12.0f, 12.0f, "%.2f V");
+                            Widgets::SliderWithDirectInput("Voltage (V)", &e.commandedVoltage, -12.0f, 12.0f, "%.2f V", 170.0f);
                             ImGui::SameLine();
                             if (ImGui::SmallButton("0V")) e.commandedVoltage = 0.0f;
                         }
@@ -610,31 +611,31 @@ namespace FRCBananaSim::Tools::MechanismBench
                         {
                             if (e.kind == MechControlKind::Flywheel)
                             {
-                                ImGui::SliderFloat("Target (RPM)", &e.targetValue, -7000.0f, 7000.0f, "%.0f RPM");
+                                Widgets::SliderWithDirectInput("Target (RPM)", &e.targetValue, -7000.0f, 7000.0f, "%.0f RPM", 170.0f);
                             }
                             else if (e.kind == MechControlKind::Elevator)
                             {
                                 float minM = static_cast<float>(e.minLimit);
                                 float maxM = static_cast<float>(std::max(e.minLimit + 0.05, e.maxLimit));
-                                ImGui::SliderFloat("Target (m)", &e.targetValue, minM, maxM, "%.3f m");
+                                Widgets::SliderWithDirectInput("Target (m)", &e.targetValue, minM, maxM, "%.3f m", 170.0f);
                             }
                             else
                             {
                                 float minDeg = e.hasLimits ? static_cast<float>(glm::degrees(e.minLimit)) : -180.0f;
                                 float maxDeg = e.hasLimits ? static_cast<float>(glm::degrees(e.maxLimit)) : 180.0f;
-                                ImGui::SliderFloat("Target (deg)", &e.targetValue, minDeg, maxDeg, "%.1f deg");
+                                Widgets::SliderWithDirectInput("Target (deg)", &e.targetValue, minDeg, maxDeg, "%.1f deg", 170.0f);
                             }
                         }
                         else if (e.mode == MechManualMode::Step)
                         {
-                            ImGui::SliderFloat("Base (V)", &e.stepLowV, -12.0f, 12.0f, "%.1f V");
-                            ImGui::SliderFloat("Step (V)", &e.stepHighV, -12.0f, 12.0f, "%.1f V");
+                            Widgets::SliderWithDirectInput("Base (V)", &e.stepLowV, -12.0f, 12.0f, "%.1f V", 170.0f);
+                            Widgets::SliderWithDirectInput("Step (V)", &e.stepHighV, -12.0f, 12.0f, "%.1f V", 170.0f);
                             ImGui::Checkbox("Apply Step", &e.stepActive);
                         }
                         else if (e.mode == MechManualMode::SineSweep)
                         {
-                            ImGui::SliderFloat("Amplitude (V)", &e.sineAmpV, 0.0f, 12.0f, "%.1f V");
-                            ImGui::SliderFloat("Freq (Hz)", &e.sineFreqHz, 0.1f, 5.0f, "%.2f Hz");
+                            Widgets::SliderWithDirectInput("Amplitude (V)", &e.sineAmpV, 0.0f, 12.0f, "%.1f V", 170.0f);
+                            Widgets::SliderWithDirectInput("Freq (Hz)", &e.sineFreqHz, 0.1f, 5.0f, "%.2f Hz", 170.0f);
                         }
                     }
 
