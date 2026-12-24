@@ -24,6 +24,8 @@
 #include "Physics/Components/JointComponent.h"
 #include "Physics/Components/RigidBodyComponent.h"
 #include "Renderer/Components/MeshComponent.h"
+#include "Renderer/Renderer.h"
+#include "Renderer/Scene/FieldVisualBuilder.h"
 #include "Robot/LinkFrame.h"
 #include "Robot/Mechanisms/Components/ArmComponent.h"
 #include "Robot/Mechanisms/Components/DifferentialComponent.h"
@@ -110,12 +112,16 @@ namespace FRCBananaSim::Tools::MechanismBench
         Core::ECS::Core::Scene& scene,
         Physics::JoltContext& jolt,
         const Session::RobotSelection& initialSelection,
-        const std::string& presetPath)
+        const std::string& presetPath,
+        Renderer::Renderer* renderer)
     {
         scene_ = &scene;
         jolt_ = &jolt;
+        renderer_ = renderer;
+        lastHideSolidMeshes_ = hideSolidMeshes_;
 
         RefreshAvailableRobots();
+        availableFieldPacks_ = DiscoverFieldPacks();
         CreateOrDestroyGround();
 
         wsServer_ = std::make_unique<Bridge::HALSimWebSocketServer>();
@@ -152,6 +158,8 @@ namespace FRCBananaSim::Tools::MechanismBench
 
     void MechanismBenchApp::Shutdown()
     {
+        ClearField();
+        renderer_ = nullptr;
         ClearAllPieces();
         if (wsServer_) { wsServer_->Stop(); wsServer_.reset(); }
         if (sharedBridge_) { sharedBridge_->Stop(); sharedBridge_.reset(); }
@@ -210,7 +218,7 @@ namespace FRCBananaSim::Tools::MechanismBench
     void MechanismBenchApp::CreateOrDestroyGround()
     {
         if (!scene_) return;
-        if (carpetFloorEnabled_)
+        if (carpetFloorEnabled_ && !fieldLoaded_)
         {
             if (groundEntity_ == Core::ECS::Core::invalidEntity || !scene_->IsEntityValid(groundEntity_))
             {
@@ -242,6 +250,187 @@ namespace FRCBananaSim::Tools::MechanismBench
             }
             groundEntity_ = Core::ECS::Core::invalidEntity;
         }
+    }
+
+    void MechanismBenchApp::SetRenderer(Renderer::Renderer* renderer)
+    {
+        if (renderer_ == renderer) return;
+        renderer_ = renderer;
+        if (fieldLoaded_) RebuildFieldVisuals();
+    }
+
+    void MechanismBenchApp::DestroyFieldVisuals()
+    {
+        if (scene_)
+        {
+            for (auto vis : fieldVisualEntities_)
+            {
+                if (vis != Core::ECS::Core::invalidEntity && scene_->IsEntityValid(vis))
+                    scene_->DestroyEntity(vis);
+            }
+            Renderer::SetGroundVisualAlpha(*scene_, 1.0f);
+        }
+        fieldVisualEntities_.clear();
+        fieldIndicators_.clear();
+        fieldHasGlb_ = false;
+    }
+
+    void MechanismBenchApp::RebuildFieldVisuals()
+    {
+        DestroyFieldVisuals();
+        if (!fieldLoaded_ || !scene_ || !renderer_) return;
+        Renderer::BuildFieldVisuals(
+            *scene_, *renderer_, fieldManifest_, fieldPackDir_,
+            hideSolidMeshes_, fieldVisualEntities_, fieldHasGlb_, fieldIndicators_);
+        lastHideSolidMeshes_ = hideSolidMeshes_;
+    }
+
+    void MechanismBenchApp::ClearField()
+    {
+        if (jolt_ && jolt_->IsInitialized() && !fieldBodies_.Empty())
+            Physics::RemoveFieldColliderBodies(*jolt_, fieldBodies_);
+        fieldBodies_ = Physics::FieldBodies{};
+        DestroyFieldVisuals();
+        const bool wasLoaded = fieldLoaded_;
+        fieldLoaded_ = false;
+        fieldJsonPath_.clear();
+        fieldName_.clear();
+        fieldManifest_ = Field::FieldManifest{};
+        fieldPackDir_.clear();
+        fieldStatus_ = "No field loaded.";
+        if (wasLoaded) CreateOrDestroyGround(); // restore bench carpet per its toggle
+    }
+
+    void MechanismBenchApp::FocusCameraOnField()
+    {
+        if (!fieldLoaded_) return;
+        // Field is centered on the engine origin; the mechanism sits at the mount.
+        cameraFocusTarget = mountOffsetEngine_ * 0.5f + glm::vec3(0.0f, 0.5f, 0.0f);
+        const float span = static_cast<float>(
+            std::max(fieldManifest_.fieldLengthM, fieldManifest_.fieldWidthM));
+        cameraFocusDistance = std::clamp(span * 0.65f, 4.0f, 14.0f);
+        cameraFocusRequested = true;
+    }
+
+    bool MechanismBenchApp::LoadFieldPack(const std::string& fieldJsonPath, bool focusCamera)
+    {
+        namespace fs = std::filesystem;
+        Field::FieldManifest manifest;
+        std::string err;
+        if (!Field::LoadFieldManifest(fieldJsonPath, manifest, err))
+        {
+            fieldStatus_ = "Field load failed: " + err;
+            loadStatus_ = fieldStatus_;
+            return false; // previous field (if any) stays loaded
+        }
+        // Bench spawner owns pieces: never auto-spawn the pack's placed pieces,
+        // and no scoring/match logic runs in the bench.
+        manifest.spawnPiecesOnLoad = false;
+
+        ClearField();
+        fieldManifest_ = std::move(manifest);
+        fieldJsonPath_ = fieldJsonPath;
+        fieldPackDir_ = fs::path(fieldJsonPath).parent_path();
+        fieldName_ = !fieldManifest_.seasonName.empty()
+            ? fieldManifest_.seasonName
+            : fieldPackDir_.filename().string();
+        fieldLoaded_ = true;
+
+        if (jolt_ && jolt_->IsInitialized())
+            fieldBodies_ = Physics::CreateFieldColliderBodies(*jolt_, fieldManifest_);
+        RebuildFieldVisuals();
+        CreateOrDestroyGround(); // field ground replaces the bench carpet
+
+        // Make the pack's piece types available in the spawner and apply the
+        // first one, matching the old Browse field.json behavior.
+        std::vector<GamePieceConfig> pieces;
+        for (const auto& pt : fieldManifest_.pieceTypes)
+            pieces.push_back(GamePieceConfig::FromFieldPieceType(pt));
+        spawnerPanel_.SelectFieldPack(
+            fieldPackDir_.filename().string(), fieldJsonPath, pieces, true);
+        for (int i = 0; i < static_cast<int>(availableFieldPacks_.size()); ++i)
+        {
+            if (availableFieldPacks_[static_cast<size_t>(i)].fieldJsonPath == fieldJsonPath)
+                selectedFieldPackIdx_ = i;
+        }
+
+        fieldStatus_ = "Field '" + fieldName_ + "' loaded: " +
+            std::to_string(fieldBodies_.colliders.size()) + " collider bodies, " +
+            (renderer_ ? (fieldHasGlb_ ? "GLB visual." : "collider-primitive visuals.")
+                       : "colliders only (no renderer).") +
+            " Field pieces are not auto-spawned; use the spawner.";
+        loadStatus_ = fieldStatus_;
+        if (focusCamera) FocusCameraOnField();
+        return true;
+    }
+
+    void MechanismBenchApp::RenderFieldUI()
+    {
+        ImGui::SetNextWindowPos(ImVec2(16.0f, 560.0f), ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowSize(ImVec2(420.0f, 0.0f), ImGuiCond_FirstUseEver);
+        if (!ImGui::Begin("MechanismBench — Field Reference"))
+        {
+            ImGui::End();
+            return;
+        }
+        ImGui::TextWrapped(
+            "Load a full field pack to judge shots against the real field "
+            "visuals and colliders. Scoring/match logic does not run, and "
+            "field pieces are not auto-spawned.");
+        if (!availableFieldPacks_.empty())
+        {
+            selectedFieldPackIdx_ = std::clamp(
+                selectedFieldPackIdx_, 0,
+                static_cast<int>(availableFieldPacks_.size()) - 1);
+            const char* label =
+                availableFieldPacks_[static_cast<size_t>(selectedFieldPackIdx_)].displayName.c_str();
+            if (ImGui::BeginCombo("Field Pack", label))
+            {
+                for (int i = 0; i < static_cast<int>(availableFieldPacks_.size()); ++i)
+                {
+                    const bool sel = (i == selectedFieldPackIdx_);
+                    if (ImGui::Selectable(
+                            availableFieldPacks_[static_cast<size_t>(i)].displayName.c_str(), sel))
+                        selectedFieldPackIdx_ = i;
+                    if (sel) ImGui::SetItemDefaultFocus();
+                }
+                ImGui::EndCombo();
+            }
+            if (ImGui::Button("Load Field"))
+            {
+                LoadFieldPack(
+                    availableFieldPacks_[static_cast<size_t>(selectedFieldPackIdx_)].fieldJsonPath,
+                    true);
+            }
+            ImGui::SameLine();
+        }
+        if (ImGui::Button("Browse field.json..."))
+        {
+#ifdef _WIN32
+            const std::string path = Win32FileDialog(
+                false, "Field Manifest (field.json)\0*.json\0", "json",
+                "Select Field Pack field.json");
+            if (!path.empty()) LoadFieldPack(path, true);
+#endif
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Refresh Packs"))
+            availableFieldPacks_ = DiscoverFieldPacks();
+        if (fieldLoaded_)
+        {
+            if (ImGui::Button("Unload Field")) ClearField();
+            ImGui::SameLine();
+            if (ImGui::Button("Focus Field")) FocusCameraOnField();
+            ImGui::TextWrapped("Loaded: %s", fieldName_.c_str());
+            ImGui::TextWrapped("Colliders: %zu bodies (%zu in pack)",
+                fieldBodies_.colliders.size(), fieldManifest_.colliders.size());
+            ImGui::TextWrapped(
+                "Bench carpet is replaced by the field while it is loaded; "
+                "unloading restores the carpet toggle. Move the mount offset "
+                "to place the mechanism on the field (field center = origin).");
+        }
+        ImGui::TextWrapped("%s", fieldStatus_.c_str());
+        ImGui::End();
     }
 
     bool MechanismBenchApp::LoadRobotFolder(const std::string& folderPath)
@@ -767,6 +956,9 @@ namespace FRCBananaSim::Tools::MechanismBench
         }
         prevSpaceDown_ = spaceDown;
 
+        if (fieldLoaded_ && renderer_ && hideSolidMeshes_ != lastHideSolidMeshes_)
+            RebuildFieldVisuals();
+
         Renderer::ApplyRobotVisualVisibility(
             *scene_,
             visualSets_,
@@ -875,6 +1067,8 @@ namespace FRCBananaSim::Tools::MechanismBench
         p.mountTiltDeg = mountTiltDeg_;
         p.pinBaseRigidly = pinBaseRigidly_;
         p.carpetFloorEnabled = carpetFloorEnabled_;
+        p.fieldEnabled = fieldLoaded_;
+        p.fieldJsonPath = fieldJsonPath_;
         p.spawners = spawnerPanel_.Spawners();
         p.activeSpawnerIdx = spawnerPanel_.ActiveSpawnerIndex();
         p.customPieces = spawnerPanel_.CustomPieces();
@@ -888,6 +1082,18 @@ namespace FRCBananaSim::Tools::MechanismBench
         mountTiltDeg_ = preset.mountTiltDeg;
         pinBaseRigidly_ = preset.pinBaseRigidly;
         carpetFloorEnabled_ = preset.carpetFloorEnabled;
+        // Load the field before restoring spawners so the preset's saved
+        // piece wins over the field pack's first piece. No camera yank on
+        // preset reload; the Focus Field button is there when wanted.
+        if (preset.fieldEnabled && !preset.fieldJsonPath.empty())
+        {
+            if (!LoadFieldPack(preset.fieldJsonPath, false))
+                loadStatus_ = fieldStatus_; // robot still loads below
+        }
+        else
+        {
+            ClearField();
+        }
         CreateOrDestroyGround();
 
         if (!preset.spawners.empty())
@@ -910,6 +1116,7 @@ namespace FRCBananaSim::Tools::MechanismBench
 
     void MechanismBenchApp::RenderUI()
     {
+        if (scene_) RenderFieldUI();
         BenchAppCallbacks ctrlCb;
         ctrlCb.openRobotFolder = [this](const std::string& folder) { LoadRobotFolder(folder); };
         ctrlCb.browseRobotFolder = [this]() {
@@ -995,20 +1202,7 @@ namespace FRCBananaSim::Tools::MechanismBench
         spCb.browseFieldPack = [this]() {
 #ifdef _WIN32
             const std::string path = Win32FileDialog(false, "Field Manifest (field.json)\0*.json\0", "json", "Select Field Pack field.json");
-            if (!path.empty())
-            {
-                std::vector<GamePieceConfig> pcs;
-                std::string err;
-                if (LoadFieldPackPiecesFromFile(path, pcs, err) && !pcs.empty())
-                {
-                    spawnerPanel_.ActiveSpawner().piece = pcs.front();
-                    loadStatus_ = "Loaded piece '" + pcs.front().name + "' from field.json";
-                }
-                else
-                {
-                    loadStatus_ = "Field piece load failed: " + err;
-                }
-            }
+            if (!path.empty()) LoadFieldPack(path, true);
 #endif
         };
         spCb.saveCustomPiece = [this]() {

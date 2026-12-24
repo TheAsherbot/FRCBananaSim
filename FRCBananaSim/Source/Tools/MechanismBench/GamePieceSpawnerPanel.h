@@ -34,6 +34,10 @@ namespace FRCBananaSim::Tools::MechanismBench
 
         void InitializeDefaultSpawner();
         void RefreshFieldPacks();
+        /** @brief Select (adding if needed) a field pack so its pieces are available;
+         *  optionally apply its first piece to the active spawner. */
+        void SelectFieldPack(const std::string& displayName, const std::string& fieldJsonPath,
+                             const std::vector<GamePieceConfig>& pieces, bool applyFirstPiece);
 
         SpawnerConfig& ActiveSpawner();
         const SpawnerConfig& ActiveSpawner() const;

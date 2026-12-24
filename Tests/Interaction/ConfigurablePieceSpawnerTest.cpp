@@ -20,6 +20,7 @@
 #include "Tools/MechanismBench/BenchPreset.h"
 
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 
 namespace FRCBananaSim::Tests
@@ -127,6 +128,8 @@ namespace FRCBananaSim::Tests
             p.isolation.selectedMechanisms = { "Shooter", "Hood" };
             p.mountOffsetEngine = { 0.0f, 0.45f, 0.0f };
             p.carpetFloorEnabled = false;
+            p.fieldEnabled = true;
+            p.fieldJsonPath = "FRCBananaSim/Resources/Fields/Block_Field/field.json";
             SpawnerConfig sp;
             sp.name = "Straight Note Feed";
             sp.applyGravity = false;
@@ -145,7 +148,21 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_EQ(ctx, loaded.spawners.size(), size_t(1));
             TEST_EXPECT_FALSE(ctx, loaded.spawners.front().applyGravity);
             TEST_EXPECT_TRUE(ctx, loaded.spawners.front().piece.shape == "Torus");
+            TEST_EXPECT_TRUE(ctx, loaded.fieldEnabled);
+            TEST_EXPECT_TRUE(ctx, loaded.fieldJsonPath == p.fieldJsonPath);
             std::filesystem::remove(tmp);
+
+            // Old presets without a field section load with no field.
+            {
+                std::ofstream old(tmp);
+                old << "{\"robotFolder\": \"x\"}";
+                old.close();
+                BenchPreset oldLoaded;
+                TEST_EXPECT_TRUE(ctx, LoadBenchPreset(tmp.string(), oldLoaded, err));
+                TEST_EXPECT_FALSE(ctx, oldLoaded.fieldEnabled);
+                TEST_EXPECT_TRUE(ctx, oldLoaded.fieldJsonPath.empty());
+                std::filesystem::remove(tmp);
+            }
         }
     }
 }

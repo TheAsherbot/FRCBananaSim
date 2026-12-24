@@ -325,6 +325,34 @@ namespace FRCBananaSim::Tools::MechanismBench
         return packs;
     }
 
+    std::vector<DiscoveredFieldPack> DiscoverFieldPacks()
+    {
+        namespace fs = std::filesystem;
+        std::vector<DiscoveredFieldPack> packs;
+        const fs::path resDir = Session::Detail::FindResourcesDir();
+        if (resDir.empty()) return packs;
+        const fs::path fieldsDir = resDir / "Fields";
+        std::error_code ec;
+        if (!fs::is_directory(fieldsDir, ec)) return packs;
+        for (const auto& entry : fs::directory_iterator(fieldsDir, ec))
+        {
+            if (!entry.is_directory()) continue;
+            const fs::path fieldJson = entry.path() / "field.json";
+            if (!fs::is_regular_file(fieldJson, ec)) continue;
+            DiscoveredFieldPack pack;
+            pack.displayName = entry.path().filename().string();
+            pack.fieldJsonPath = fieldJson.string();
+            std::string err;
+            LoadFieldPackPiecesFromFile(pack.fieldJsonPath, pack.pieces, err);
+            packs.push_back(std::move(pack));
+        }
+        std::sort(packs.begin(), packs.end(),
+            [](const DiscoveredFieldPack& a, const DiscoveredFieldPack& b) {
+                return a.displayName < b.displayName;
+            });
+        return packs;
+    }
+
     bool LoadFieldPackPiecesFromFile(const std::string& fieldJsonPath, std::vector<GamePieceConfig>& outPieces, std::string& outError)
     {
         outPieces.clear();
@@ -368,6 +396,10 @@ namespace FRCBananaSim::Tools::MechanismBench
             j["mountTiltDeg"] = Vec3ToJson(preset.mountTiltDeg);
             j["pinBaseRigidly"] = preset.pinBaseRigidly;
             j["carpetFloorEnabled"] = preset.carpetFloorEnabled;
+            j["field"] = {
+                {"enabled", preset.fieldEnabled},
+                {"fieldJsonPath", preset.fieldJsonPath}
+            };
             j["activeSpawnerIdx"] = preset.activeSpawnerIdx;
 
             nlohmann::json spArr = nlohmann::json::array();
@@ -456,6 +488,17 @@ namespace FRCBananaSim::Tools::MechanismBench
             outPreset.mountTiltDeg = JsonToVec3(j.value("mountTiltDeg", nlohmann::json()), { 0, 0, 0 });
             outPreset.pinBaseRigidly = j.value("pinBaseRigidly", true);
             outPreset.carpetFloorEnabled = j.value("carpetFloorEnabled", true);
+            // Field reference (absent in old presets -> no field, as before).
+            if (j.contains("field") && j["field"].is_object())
+            {
+                outPreset.fieldEnabled = j["field"].value("enabled", false);
+                outPreset.fieldJsonPath = j["field"].value("fieldJsonPath", "");
+            }
+            else
+            {
+                outPreset.fieldEnabled = j.value("fieldEnabled", false);
+                outPreset.fieldJsonPath = j.value("fieldJsonPath", "");
+            }
             outPreset.activeSpawnerIdx = j.value("activeSpawnerIdx", 0);
 
             if (j.contains("spawners") && j["spawners"].is_array())

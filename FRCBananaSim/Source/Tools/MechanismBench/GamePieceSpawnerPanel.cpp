@@ -75,6 +75,36 @@ namespace FRCBananaSim::Tools::MechanismBench
         activeIdx_ = 0;
     }
 
+    void GamePieceSpawnerPanel::SelectFieldPack(
+        const std::string& displayName, const std::string& fieldJsonPath,
+        const std::vector<GamePieceConfig>& pieces, bool applyFirstPiece)
+    {
+        int idx = -1;
+        for (int i = 0; i < static_cast<int>(fieldPacks_.size()); ++i)
+        {
+            if (fieldPacks_[static_cast<size_t>(i)].fieldJsonPath == fieldJsonPath) { idx = i; break; }
+        }
+        if (idx < 0)
+        {
+            DiscoveredFieldPack pack;
+            pack.displayName = displayName;
+            pack.fieldJsonPath = fieldJsonPath;
+            pack.pieces = pieces;
+            fieldPacks_.push_back(std::move(pack));
+            idx = static_cast<int>(fieldPacks_.size()) - 1;
+        }
+        else if (!pieces.empty())
+        {
+            fieldPacks_[static_cast<size_t>(idx)].pieces = pieces;
+        }
+        selectedFieldPackIdx_ = idx;
+        selectedFieldPieceIdx_ = 0;
+        if (applyFirstPiece && !pieces.empty())
+        {
+            ActiveSpawner().piece = pieces.front();
+        }
+    }
+
     void GamePieceSpawnerPanel::RefreshFieldPacks()
     {
         fieldPacks_ = DiscoverFieldPackPieces();

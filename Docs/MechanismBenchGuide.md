@@ -22,7 +22,12 @@
    - Choose from **Built-in Presets** (`6" Foam Ball`, `2024 Note (Torus)`, `2025 Coral (Cylinder)`, `2025 Algae`, `2023 Cube`, `2023 Cone`), load `PieceType`s from any **`field.json` pack**, or customize shape (`Sphere`, `Box`, `Cylinder`, `Capsule`, `Cone`, `Torus`, `Compound`), size, mass, friction, restitution, squishiness `complianceK`, and color.
    - Place spawners with **`Shift + Left-Click`** in the 3D viewport or XYZ sliders, aim via **Speed + Azimuth/Elevation** or **Vx/Vy/Vz** + **Spin RPM**, and toggle **Apply Gravity** (`gravityFactor = 0.0` for straight-line feeds) and **Air Drag & Magnus Lift**.
    - Supports multiple spawners, burst/auto-feed, `Space` quick-fire, and 3D ballistic trajectory preview.
-5. **Live ImPlot Telemetry & Bench Presets**:
+5. **Full Field Reference (Visuals + Colliders)**:
+   - In the **Field Reference** window, pick a discovered `Resources/Fields` pack and click **Load Field**, or **Browse field.json...** for any pack. This uses the same shared field renderer and static collider bodies as Main/MatchRecorder, so spawned pieces and shots collide with the real field geometry (hub, ramps, walls) while you judge shooter performance against it.
+   - The field is centered on the bench origin; use **Mount Offset** to place the mechanism where it would sit on the field, and **Focus Field** to frame mechanism + field. Loading from the Field Reference window focuses the camera once; loading a preset does not move it.
+   - Field pieces are **not** auto-spawned and scoring/match logic does not run — the bench spawner owns pieces. Loading a field also selects that pack in the spawner and applies its first piece type. **Unload Field** removes the visuals and collider bodies.
+   - While a field is loaded it replaces the bench carpet floor (no double ground); unloading restores the Carpet Floor toggle. The loaded field is saved in `.bench.json` presets; old presets without a field load as before.
+6. **Live ImPlot Telemetry & Bench Presets**:
    - Real-time plots for mechanism position/angle, velocity/RPM, and motor current, live beam-break/limit-switch/encoder states, projectile exit speed & carry distance, and `.bench.json` preset save/load.
 
 ---

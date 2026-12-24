@@ -90,6 +90,8 @@ namespace FRCBananaSim::Tools::MechanismBench
         glm::vec3 mountTiltDeg{ 0.0f, 0.0f, 0.0f }; ///< Yaw, Pitch, Roll (deg)
         bool pinBaseRigidly = true;
         bool carpetFloorEnabled = true;
+        bool fieldEnabled = false; ///< Full field reference (visuals + colliders) loaded.
+        std::string fieldJsonPath; ///< field.json of the loaded pack (empty when none).
         std::vector<SpawnerConfig> spawners;
         int activeSpawnerIdx = 0;
         std::vector<GamePieceConfig> customPieces;
@@ -105,6 +107,8 @@ namespace FRCBananaSim::Tools::MechanismBench
     };
 
     std::vector<DiscoveredFieldPack> DiscoverFieldPackPieces();
+    /** @brief Every Resources/Fields pack with a field.json (pieces best-effort, may be empty). */
+    std::vector<DiscoveredFieldPack> DiscoverFieldPacks();
     bool LoadFieldPackPiecesFromFile(const std::string& fieldJsonPath, std::vector<GamePieceConfig>& outPieces, std::string& outError);
 
     bool SaveBenchPreset(const std::string& filePath, const BenchPreset& preset, std::string& outError);

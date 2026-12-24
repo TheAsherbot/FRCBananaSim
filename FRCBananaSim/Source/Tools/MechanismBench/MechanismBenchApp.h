@@ -10,6 +10,8 @@
 #include "Control/SimControlBoundary.h"
 #include "Core/ECS/Core/Entity.h"
 #include "Core/ECS/Core/Scene.h"
+#include "Field/FieldSchema.h"
+#include "Physics/FieldColliderBodies.h"
 #include "Physics/JoltContext.h"
 #include "Playground/RobotSession.h"
 #include "Renderer/Camera.h"
@@ -30,6 +32,8 @@
 #include <vector>
 
 struct GLFWwindow;
+
+namespace FRCBananaSim::Renderer { class Renderer; }
 
 namespace FRCBananaSim::Tools::MechanismBench
 {
@@ -59,7 +63,21 @@ namespace FRCBananaSim::Tools::MechanismBench
             Core::ECS::Core::Scene& scene,
             Physics::JoltContext& jolt,
             const Session::RobotSelection& initialSelection,
-            const std::string& presetPath = "");
+            const std::string& presetPath = "",
+            Renderer::Renderer* renderer = nullptr);
+
+        /** @brief Attach/detach the renderer used for field visuals (nullptr = colliders only). */
+        void SetRenderer(Renderer::Renderer* renderer);
+
+        /** @brief Load a full field pack (shared field visuals + static colliders) as
+         *  shot reference. Field pieces are NOT auto-spawned; the bench spawner owns
+         *  pieces. Returns false (keeping any previous field) on a bad pack. */
+        bool LoadFieldPack(const std::string& fieldJsonPath, bool focusCamera = true);
+        void ClearField();
+        bool HasField() const { return fieldLoaded_; }
+        size_t FieldColliderBodyCount() const { return fieldBodies_.colliders.size(); }
+        const std::string& FieldName() const { return fieldName_; }
+        const std::string& FieldJsonPath() const { return fieldJsonPath_; }
 
         void Shutdown();
 
@@ -89,6 +107,10 @@ namespace FRCBananaSim::Tools::MechanismBench
 
     private:
         void RefreshAvailableRobots();
+        void DestroyFieldVisuals();
+        void RebuildFieldVisuals();
+        void FocusCameraOnField();
+        void RenderFieldUI();
         void CreateOrDestroyGround();
         void UpdateMountPose();
         void UpdateSidecarWatcher(double dt);
@@ -100,6 +122,22 @@ namespace FRCBananaSim::Tools::MechanismBench
 
         Core::ECS::Core::Scene* scene_ = nullptr;
         Physics::JoltContext* jolt_ = nullptr;
+        Renderer::Renderer* renderer_ = nullptr;
+
+        // Full-field reference (visuals + colliders only; no scoring/match logic).
+        bool fieldLoaded_ = false;
+        std::string fieldJsonPath_;
+        std::string fieldName_;
+        std::string fieldStatus_ = "No field loaded.";
+        Field::FieldManifest fieldManifest_;
+        std::filesystem::path fieldPackDir_;
+        Physics::FieldBodies fieldBodies_;
+        std::vector<Core::ECS::Core::Entity> fieldVisualEntities_;
+        std::vector<std::pair<Core::ECS::Core::Entity, int>> fieldIndicators_;
+        bool fieldHasGlb_ = false;
+        bool lastHideSolidMeshes_ = false;
+        std::vector<DiscoveredFieldPack> availableFieldPacks_;
+        int selectedFieldPackIdx_ = 0;
 
         std::vector<std::pair<std::string, std::string>> availableRobots_;
         std::string currentRobotDir_;
