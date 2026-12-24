@@ -56,3 +56,5 @@ FRCBananaSim/Resources/Config/configurator_settings.json
 External/onnxruntime/lib/*.pdb
 # Fleet per-machine profile (Block 8C-4)
 FRCBananaSim/Saved/
+FRCBananaSim/Resources/Fields/REBUILT Block_Field/visual.glb
+FRCBananaSim/Resources/Fields/Field/visual.glb
