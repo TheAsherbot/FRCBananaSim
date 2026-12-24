@@ -8,7 +8,9 @@ telemetry_logs/
 build-linux/
 x64/
 CMakeFiles/
-FRCBananaSim/Resources/Robots/
+# Working robots stay local; curated sample robots are tracked on purpose.
+FRCBananaSim/Resources/Robots/*
+!FRCBananaSim/Resources/Robots/Examples/
 CMakeCache.txt
 GEMINI.md
 
