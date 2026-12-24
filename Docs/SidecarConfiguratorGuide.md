@@ -151,6 +151,7 @@ The top toolbar provides complete project loading, discovery, and saving operati
   3. 1-DOF Arm or Wrist mechanisms for all `revolute` / `continuous` joints (detecting turret/azimuth joints automatically).
   4. An IMU sensor bound to the base chassis link.
 - Clicking **Auto-Generate Mech-Only** seeds all non-swerve joints as mechanisms starting from CAN ID 1 with **0 swerve modules** and disabled bumpers—ideal for standalone mechanism CAD assemblies tested in **MechanismBench**.
+- To turn swerve off on an existing sidecar, uncheck **Swerve Drive Enabled** at the top of the Swerve Drive panel. That clears the module list (mechanism-only); checking it again in the same session restores your previous modules.
 - Provides an immediate, valid baseline with zero linter errors.
 
 ### Saving and Exporting

@@ -211,6 +211,10 @@ namespace FRCBananaSim::Tools::Configurator
         Robot::Schema::RobotManifest manifest;
         Robot::Schema::RobotSidecar sidecar;
         Robot::Schema::MaterialLibrary materials;
+        // Swerve modules stashed when the user turns swerve off in the
+        // configurator, so turning it back on in the same session restores
+        // their module setup instead of reseeding defaults. Not saved.
+        std::vector<Robot::Schema::SwerveModuleConfig> stashedSwerveModules;
 
         // Status flags
         bool isCadLoaded{ false };

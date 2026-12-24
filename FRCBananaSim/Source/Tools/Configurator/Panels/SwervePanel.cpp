@@ -161,6 +161,42 @@ namespace FRCBananaSim::Tools::Configurator
 
         auto& swerve = state.sidecar.swerve;
 
+        // Mechanism-only assemblies (bench shooter/intake tests) have no
+        // drivetrain: turning swerve off clears the module list, which is
+        // what the sim reads as "no swerve". Modules are stashed so turning
+        // it back on in this session restores the previous setup.
+        bool swerveEnabled = !swerve.modules.empty();
+        if (ImGui::Checkbox("Swerve Drive Enabled", &swerveEnabled))
+        {
+            if (!swerveEnabled)
+            {
+                state.stashedSwerveModules = swerve.modules;
+                swerve.modules.clear();
+            }
+            else if (!state.stashedSwerveModules.empty())
+            {
+                swerve.modules = state.stashedSwerveModules;
+                state.stashedSwerveModules.clear();
+            }
+            else
+            {
+                constexpr double halfExt = 0.28;
+                swerve.modules = {
+                    Robot::Schema::SwerveModuleConfig{ "FrontLeft",  glm::dvec3( halfExt,  halfExt, 0.0), 1, 2, 21, "rio" },
+                    Robot::Schema::SwerveModuleConfig{ "FrontRight", glm::dvec3( halfExt, -halfExt, 0.0), 3, 4, 22, "rio" },
+                    Robot::Schema::SwerveModuleConfig{ "BackLeft",   glm::dvec3(-halfExt,  halfExt, 0.0), 5, 6, 23, "rio" },
+                    Robot::Schema::SwerveModuleConfig{ "BackRight",  glm::dvec3(-halfExt, -halfExt, 0.0), 7, 8, 24, "rio" }
+                };
+            }
+            state.sidecarVersion++;
+            state.RunLinter();
+        }
+        if (swerve.modules.empty())
+        {
+            ImGui::TextWrapped("Swerve is off. This sidecar is mechanism-only, which is what you want for MechanismBench tests.");
+            return;
+        }
+
         // Auto-detect matching COTS swerve preset whenever a sidecar is loaded or reloaded
         if (lastSidecarVersion != state.sidecarVersion || lastSidecarPath != state.sidecarPath)
         {
