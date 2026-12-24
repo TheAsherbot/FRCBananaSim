@@ -1,0 +1,129 @@
+{
+  "couplings": [],
+  "electrical": {
+    "brownoutRecovery_V": 7.5,
+    "brownoutShutoff_V": 6.3,
+    "brownoutWarning_V": 6.8,
+    "internalResistance_Ohm": 0.023,
+    "openCircuitVoltage_V": 12.6,
+    "quiescentCurrent_A": 1.5,
+    "servoRailBuckEfficiency": 0.88,
+    "servoRailCurrentLimit_A": 2.2,
+    "servoRailVoltage_V": 6.0
+  },
+  "manifestOverrides": {
+    "links": [
+      {
+        "name": "base_link",
+        "removedColliders": [
+          "base_link_auto_box"
+        ]
+      }
+    ]
+  },
+  "mechanisms": [
+    {
+      "controllers": [
+        {
+          "canBus": "rio",
+          "canId": 0,
+          "inverted": false,
+          "role": "leader",
+          "vendor": "CTRE_TalonFX"
+        }
+      ],
+      "coulombFriction": 0.0,
+      "efficiency": 1.0,
+      "flywheelInertia_kgm2": 0.0025,
+      "gearRatio": 1.0,
+      "motorPreset": "GoBilda5202",
+      "name": "Top Roller",
+      "parentLink": "base_link",
+      "role": "flywheel",
+      "rollerLength_m": 0.0,
+      "rollerRadius_m": 0.0,
+      "spinAxis": [
+        0.0,
+        -1.0,
+        0.0
+      ],
+      "statorCurrentLimit_A": 60.0,
+      "supplyCurrentLimit_A": 40.0,
+      "targetJoint": "Revolute 1",
+      "viscousDamping": 0.0
+    }
+  ],
+  "rollers": [
+    {
+      "axisLocal": [
+        0.0,
+        -1.0,
+        0.0
+      ],
+      "centerLocal_m": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "complianceK": 25000.0,
+      "length_m": 0.10159999877214432,
+      "link": "base_link",
+      "mechanism": "Top Roller",
+      "mountOffset_m": [
+        0.0,
+        -0.05079999938607216,
+        0.0
+      ],
+      "name": "Top Roller_Shaft_1",
+      "radius_m": 0.02500000037252903,
+      "rigid": true,
+      "surface": "neoprene_black",
+      "targetJoint": "Revolute 1"
+    },
+    {
+      "axisLocal": [
+        0.0,
+        -1.0,
+        0.0
+      ],
+      "centerLocal_m": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "complianceK": 25000.0,
+      "inverted": true,
+      "length_m": 0.10159999877214432,
+      "link": "base_link",
+      "mechanism": "Top Roller",
+      "mountOffset_m": [
+        0.0,
+        -0.05079999938607216,
+        -0.1379999965429306
+      ],
+      "name": "Top Roller_Shaft_2",
+      "radius_m": 0.02500000037252903,
+      "rigid": true,
+      "surface": "neoprene_black",
+      "targetJoint": "Revolute 1"
+    }
+  ],
+  "schemaVersion": "1.0.0",
+  "sensors": [],
+  "swerve": {
+    "chassisLink": "base_link",
+    "driveEfficiency": 0.96,
+    "driveGearRatio": 5.27,
+    "driveMotorPreset": "KrakenX60",
+    "driveStatorLimit_A": 60.0,
+    "driveSupplyLimit_A": 40.0,
+    "modules": [],
+    "steerEfficiency": 0.92,
+    "steerGearRatio": 26.0909,
+    "steerMotorPreset": "KrakenX44",
+    "steerStatorLimit_A": 40.0,
+    "steerSupplyLimit_A": 30.0,
+    "wheelRadius_m": 0.0508
+  },
+  "targetManifest": "manifest.json"
+}
