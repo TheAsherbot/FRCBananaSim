@@ -69,7 +69,7 @@ namespace FRCBananaSim::Tools::MechanismBench
             p.name = j.value("name", "Custom Piece");
             p.shape = j.value("shape", "Sphere");
             p.sizeNwuM = JsonToVec3(j.value("sizeNwuM", nlohmann::json()), p.sizeNwuM);
-            p.innerRadiusM = j.value("innerRadiusM", p.innerRadiusM);
+            p.innerRadiusM = (p.shape == "Torus") ? j.value("innerRadiusM", 0.127f) : 0.0f;
             p.massKg = j.value("massKg", p.massKg);
             p.friction = j.value("friction", p.friction);
             p.restitution = j.value("restitution", p.restitution);
@@ -108,7 +108,7 @@ namespace FRCBananaSim::Tools::MechanismBench
         params.shape = (shape == "Compound" && !subShapes.empty()) ? "Box" : shape;
         params.sizeM = glm::max(sizeNwuM, glm::vec3(0.01f));
         params.diameterM = std::max({ params.sizeM.x, params.sizeM.y, params.sizeM.z });
-        params.innerRadiusM = static_cast<double>(innerRadiusM);
+        params.innerRadiusM = (shape == "Torus") ? static_cast<double>(innerRadiusM) : 0.0;
         params.massKg = std::max(0.01f, massKg);
         params.friction = std::clamp(friction, 0.0f, 2.0f);
         params.restitution = std::clamp(restitution, 0.0f, 1.0f);
@@ -131,6 +131,9 @@ namespace FRCBananaSim::Tools::MechanismBench
         cfg.name = pt.name.empty() ? pt.id : pt.name;
         cfg.shape = !pt.subShapes.empty() ? "Compound" : (pt.shape.empty() ? "Sphere" : pt.shape);
         cfg.sizeNwuM = glm::vec3(pt.EffectiveSizeM());
+        cfg.innerRadiusM = (cfg.shape == "Torus")
+            ? (0.34f * std::max(cfg.sizeNwuM.x, cfg.sizeNwuM.y))
+            : 0.0f;
         cfg.massKg = static_cast<float>(pt.massKg > 0.0 ? pt.massKg : 0.22);
         cfg.friction = static_cast<float>(pt.friction);
         cfg.restitution = static_cast<float>(pt.restitution);

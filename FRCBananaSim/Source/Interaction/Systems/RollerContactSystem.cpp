@@ -910,18 +910,20 @@ namespace FRCBananaSim::Interaction::Systems
             np.vel = b->GetLinearVelocity();
             np.angVel = b->GetAngularVelocity();
             np.rot = b->GetRotation();
-            if (piece->spec.name == scratch.lastPieceSpecName && piece->spec.innerRadiusM <= 0.01)
+            const bool hasValidTorusHole = (piece->spec.innerRadiusM > 0.01 &&
+                                            piece->spec.innerRadiusM < piece->spec.outerRadiusM * 0.98);
+            if (piece->spec.name == scratch.lastPieceSpecName && !hasValidTorusHole)
             {
                 np.isDisk = scratch.lastPieceSpecIsDisk;
             }
             else
             {
-                np.isDisk = (piece->spec.innerRadiusM > 0.01 ||
+                np.isDisk = (hasValidTorusHole ||
                              piece->spec.name.find("Note") != std::string::npos ||
                              piece->spec.name.find("Disk") != std::string::npos) &&
                             (piece->spec.name.find("Ball") == std::string::npos &&
                              piece->spec.name.find("Sphere") == std::string::npos);
-                if (piece->spec.innerRadiusM <= 0.01)
+                if (!hasValidTorusHole)
                 {
                     scratch.lastPieceSpecName = piece->spec.name;
                     scratch.lastPieceSpecIsDisk = np.isDisk;
@@ -1029,7 +1031,9 @@ namespace FRCBananaSim::Interaction::Systems
                     np.angVel = b->GetAngularVelocity();
                     np.rot = b->GetRotation();
                 }
-                np.isDisk = (piece->spec.innerRadiusM > 0.01 ||
+                const bool hasValidTorusHole = (piece->spec.innerRadiusM > 0.01 &&
+                                                piece->spec.innerRadiusM < piece->spec.outerRadiusM * 0.98);
+                np.isDisk = (hasValidTorusHole ||
                              piece->spec.name.find("Note") != std::string::npos ||
                              piece->spec.name.find("Disk") != std::string::npos) &&
                             (piece->spec.name.find("Ball") == std::string::npos &&
@@ -1193,6 +1197,14 @@ namespace FRCBananaSim::Interaction::Systems
                     double vApp = std::max(std::abs(pr.omegaW * r.spec.radiusM), 0.50);
                     double fn = RollerBallContactModel::CalculateHuntCrossleyNormalForce(
                         deltaW, compRate, kEff, eEff, vApp);
+                    const double deltaDensify = (r.spec.isRigidWheel ? 0.55 : 0.68) * rBall;
+                    if (deltaW > deltaDensify)
+                    {
+                        const double eClamped = std::clamp(eEff, 0.0, 1.0);
+                        const double dampingTerm = 1.0 + (1.5 * (1.0 - eClamped) / vApp) * compRate;
+                        fn += RollerBallContactModel::CalculateCoreDensificationForce(
+                            deltaW, deltaDensify, std::max(0.004, 0.30 * rBall), kEff, dampingTerm);
+                    }
 
                     glm::dvec3 vWheelSurf = rVel + glm::cross(ra * pr.omegaW, nW * r.spec.radiusM);
                     glm::dvec3 vBallSurf = v3d + glm::cross(w3d, -nW * rBall);
@@ -1207,7 +1219,9 @@ namespace FRCBananaSim::Interaction::Systems
                     double ftMag = 0.0;
                     if (slipSpeed > 1e-5 && fn > 1e-6)
                     {
-                        ftMag = muEff * fn * std::tanh(slipSpeed / 0.05);
+                        const double invEffMassTan = (1.0 / mBall) + (rBall * rBall / IBall) + (r.spec.radiusM * r.spec.radiusM * pr.invInertia);
+                        const double ftStickMax = slipSpeed / (invEffMassTan * h);
+                        ftMag = std::min(muEff * fn * std::tanh(slipSpeed / 0.05), ftStickMax);
                         ft = (vSlipTan / slipSpeed) * ftMag;
                     }
 
@@ -1532,14 +1546,15 @@ namespace FRCBananaSim::Interaction::Systems
                 const glm::dvec3& ra = ar.axisD;
                 const glm::dvec3 vRel = v0 - glm::dvec3(ar.kin.linearVelocity);
                 const double vRelMag = glm::length(vRel);
-                const double axialMargin = std::abs(glm::dot(vRel, ra)) * dt + 0.015;
+                const double vRollerSurfMax = std::abs(ar.kin.angularVelocityRadS * ar.spec.radiusM);
+                const double axialMargin = (std::abs(glm::dot(vRel, ra)) + 0.25 * vRollerSurfMax) * dt + 0.020;
                 const glm::dvec3 rel = p0 - rc;
                 const double axialDist = glm::dot(rel, ra);
                 if (!np.isDisk && std::abs(axialDist) > ar.halfLengthM + axialMargin) continue;
 
                 const double sClamped = std::clamp(axialDist, -ar.halfLengthM, ar.halfLengthM);
                 const glm::dvec3 dVec = p0 - (rc + ra * sClamped);
-                const double rReach = ar.spec.radiusM + rBall + vRelMag * dt + 0.015;
+                const double rReach = ar.spec.radiusM + rBall + (vRelMag + vRollerSurfMax) * dt + 0.025;
                 const double distSq = glm::dot(dVec, dVec);
                 if (distSq > rReach * rReach) continue;
 
@@ -1577,8 +1592,13 @@ namespace FRCBananaSim::Interaction::Systems
                 diskSpec.surfaceFriction = piece->spec.surfaceFriction;
             }
 
-            constexpr int kSubSteps = 24;
+            constexpr int kSubSteps = 32;
             const double h = dt / static_cast<double>(kSubSteps);
+            const double gravFactor = np.rb ? static_cast<double>(np.rb->gravityFactor) : 1.0;
+            const glm::dvec3 g3d(
+                static_cast<double>(worldGravity.x) * gravFactor,
+                static_cast<double>(worldGravity.y) * gravFactor,
+                static_cast<double>(worldGravity.z) * gravFactor);
             glm::dvec3 p3d = p0;
             glm::dvec3 v3d = v0;
             glm::dvec3 w3d = w0;
@@ -1593,6 +1613,7 @@ namespace FRCBananaSim::Interaction::Systems
             for (int k = 0; k < kSubSteps; ++k)
             {
                 const double tStep = k * h;
+                const glm::dvec3 pPrev = p3d;
                 glm::dvec3 stepForce(0.0);
                 glm::dvec3 stepTorque(0.0);
 
@@ -1659,6 +1680,32 @@ namespace FRCBananaSim::Interaction::Systems
 
                     anyContact = true;
                     sr.hadContact = true;
+                    // Discrete-time Coulomb stick-slip bound: tangential friction cannot overshoot
+                    // zero slip within one substep (prevents energy/spin blowup under deep compression).
+                    if (ftN > 1e-6 && slipW > 1e-9)
+                    {
+                        const double slipSpeed = slipW / ftN;
+                        const double invEffMassTan = (1.0 / mBall) + (rBall * rBall / IBall) + (ar.spec.radiusM * ar.spec.radiusM * sr.invInertia);
+                        const double ftStickMax = slipSpeed / (invEffMassTan * h);
+                        if (ftN > ftStickMax)
+                        {
+                            const double scale = ftStickMax / ftN;
+                            const glm::dvec3 d0C = p3d - rCenter;
+                            const glm::dvec3 dPerpC = d0C - sr.prepared.uAxis * glm::dot(d0C, sr.prepared.uAxis);
+                            const double dLen = glm::length(dPerpC);
+                            if (dLen > 1e-7)
+                            {
+                                const glm::dvec3 nC = dPerpC / dLen;
+                                const glm::dvec3 fNorm = nC * fnN;
+                                const glm::dvec3 fTan = fBall - fNorm;
+                                fBall = fNorm + fTan * scale;
+                                tBall *= scale;
+                                loadTau *= scale;
+                                ftN = ftStickMax;
+                                slipW = ftN * slipSpeed;
+                            }
+                        }
+                    }
                     stepForce += fBall;
                     stepTorque += tBall;
                     const glm::dvec3 fReact = -fBall;
@@ -1677,45 +1724,167 @@ namespace FRCBananaSim::Interaction::Systems
                     workJ += slipW * h;
                 }
 
-                v3d += (stepForce / mBall) * h;
+                v3d += (stepForce / mBall + g3d) * h;
                 p3d += v3d * h;
                 w3d += (stepTorque / IBall) * h;
                 forceSumTotal += stepForce;
                 torqueSumTotal += stepTorque;
+
+                // Impenetrable rigid-roller core guard: prevents extreme-speed impacts from
+                // clipping into a solid roller axle or flipping radial normals across the centerline.
+                if (!np.isDisk)
+                {
+                    const double tNext = (k + 1) * h;
+                    for (auto& sr : candRollers)
+                    {
+                        const auto& ar = activeRollers[sr.rollerIdx];
+                        if (!ar.spec.isRigidWheel) continue;
+                        const glm::dvec3 rCenter = glm::dvec3(ar.kin.center) + glm::dvec3(ar.kin.linearVelocity) * tNext;
+                        const glm::dvec3 d0 = p3d - rCenter;
+                        const double s = glm::dot(d0, sr.prepared.uAxis);
+                        if (std::abs(s) > sr.prepared.halfL) continue;
+
+                        const glm::dvec3 axisPt = rCenter + sr.prepared.uAxis * s;
+                        const glm::dvec3 dPerp = p3d - axisPt;
+                        const double dist = glm::length(dPerp);
+                        const double minCoreDist = ar.spec.radiusM + 0.15 * rBall;
+                        if (dist < minCoreDist)
+                        {
+                            glm::dvec3 nCore;
+                            if (dist > 1e-7)
+                            {
+                                nCore = dPerp / dist;
+                            }
+                            else
+                            {
+                                const glm::dvec3 prevOff = pPrev - axisPt;
+                                const glm::dvec3 prevPerp = prevOff - sr.prepared.uAxis * glm::dot(prevOff, sr.prepared.uAxis);
+                                const double prevLen = glm::length(prevPerp);
+                                if (prevLen > 1e-7) nCore = prevPerp / prevLen;
+                                else
+                                {
+                                    const glm::dvec3 arb = std::abs(sr.prepared.uAxis.y) < 0.9 ? glm::dvec3(0.0, 1.0, 0.0) : glm::dvec3(0.0, 0.0, 1.0);
+                                    nCore = glm::normalize(glm::cross(sr.prepared.uAxis, arb));
+                                }
+                            }
+
+                            const double corePen = minCoreDist - dist;
+                            p3d = axisPt + nCore * minCoreDist;
+                            const glm::dvec3 rVel(ar.kin.linearVelocity);
+                            const double vn = glm::dot(v3d - rVel, nCore);
+                            if (vn < 0.0)
+                            {
+                                const double dvN = -(1.0 + sr.prepared.eEff) * vn;
+                                const glm::dvec3 jN = nCore * (mBall * dvN);
+                                v3d += nCore * dvN;
+
+                                const glm::dvec3 vRollerSurf = rVel + glm::cross(sr.prepared.uAxis * sr.omegaW, nCore * ar.spec.radiusM);
+                                const glm::dvec3 vBallSurf = v3d + glm::cross(w3d, -nCore * rBall);
+                                const glm::dvec3 vSlip = vRollerSurf - vBallSurf;
+                                const glm::dvec3 vSlipTan = vSlip - nCore * glm::dot(vSlip, nCore);
+                                const double slipSpeed = glm::length(vSlipTan);
+                                glm::dvec3 jT(0.0);
+                                if (slipSpeed > 1e-5)
+                                {
+                                    const double maxJT = sr.prepared.muEff * (mBall * dvN);
+                                    const double invEffMassTan = (1.0 / mBall) + (rBall * rBall / IBall) + (ar.spec.radiusM * ar.spec.radiusM * sr.invInertia);
+                                    const double effMassTan = 1.0 / invEffMassTan;
+                                    const double jTMag = std::min(maxJT, effMassTan * slipSpeed);
+                                    jT = (vSlipTan / slipSpeed) * jTMag;
+                                    v3d += jT / mBall;
+                                    w3d += glm::cross(-nCore * rBall, jT) / IBall;
+                                    const double coreLoadTau = glm::dot(glm::cross(nCore * ar.spec.radiusM, jT), sr.prepared.uAxis) / h;
+                                    sr.loadTorqueSum += coreLoadTau;
+                                    sr.omegaW -= coreLoadTau * sr.invInertia * h;
+                                }
+                                const glm::dvec3 fCoreReact = -(jN + jT) / h;
+                                sr.reactionForceSum += fCoreReact;
+                                const double wgt = glm::length(fCoreReact);
+                                sr.reactionContactSum += (axisPt + nCore * ar.spec.radiusM) * wgt;
+                                sr.reactionContactWeight += wgt;
+                            }
+                            anyContact = true;
+                            sr.hadContact = true;
+                            maxPenetrationM = std::max(maxPenetrationM, (ar.spec.radiusM + rBall) - minCoreDist + corePen);
+                        }
+                    }
+                }
             }
 
             if (anyContact)
             {
-                const glm::dvec3 avgForce = forceSumTotal / static_cast<double>(kSubSteps);
-                const glm::dvec3 avgTorque = torqueSumTotal / static_cast<double>(kSubSteps);
-                if (std::isfinite(avgForce.x) && std::isfinite(avgForce.y) && std::isfinite(avgForce.z) &&
-                    std::isfinite(avgTorque.x) && std::isfinite(avgTorque.y) && std::isfinite(avgTorque.z))
+                if (!np.isDisk)
                 {
-                    if (piece->customSolverManaged)
+                    // Hand off exact sub-stepped end position via secant velocity and restore exact
+                    // sub-stepped end velocity in FinalizeAnalyticContacts (matching Section 3),
+                    // preventing single-step AddForce Euler overshoot into opposing rollers while
+                    // preserving Jolt collisions against walls, floor, and other game pieces.
+                    const glm::dvec3 secantD = (p3d - p0) / dt;
+                    if (std::isfinite(secantD.x) && std::isfinite(secantD.y) && std::isfinite(secantD.z) &&
+                        std::isfinite(v3d.x) && std::isfinite(v3d.y) && std::isfinite(v3d.z) &&
+                        std::isfinite(w3d.x) && std::isfinite(w3d.y) && std::isfinite(w3d.z))
                     {
-                        piece->customPendingForce += glm::vec3(
-                            static_cast<float>(avgForce.x),
-                            static_cast<float>(avgForce.y),
-                            static_cast<float>(avgForce.z));
-                        piece->customPendingTorque += glm::vec3(
-                            static_cast<float>(avgTorque.x),
-                            static_cast<float>(avgTorque.y),
-                            static_cast<float>(avgTorque.z));
-                        piece->customRollerPending = true;
+                        const glm::vec3 secantVel = piece->customSolverManaged
+                            ? glm::vec3(static_cast<float>(secantD.x), static_cast<float>(secantD.y), static_cast<float>(secantD.z))
+                            : (glm::vec3(static_cast<float>(secantD.x), static_cast<float>(secantD.y), static_cast<float>(secantD.z))
+                               - worldGravity * static_cast<float>(dt * gravFactor));
+                        if (piece->customSolverManaged)
+                        {
+                            piece->customSecantVel = secantVel;
+                            piece->angularVelocity = glm::vec3(static_cast<float>(w3d.x), static_cast<float>(w3d.y), static_cast<float>(w3d.z));
+                            piece->customRollerPending = true;
+                        }
+                        else
+                        {
+                            bi->SetLinearVelocity(ballBodyID, JPH::Vec3(secantVel.x, secantVel.y, secantVel.z));
+                            bi->SetAngularVelocity(ballBodyID, JPH::Vec3(
+                                static_cast<float>(w3d.x),
+                                static_cast<float>(w3d.y),
+                                static_cast<float>(w3d.z)));
+                            bi->ActivateBody(ballBodyID);
+                        }
+
+                        piece->hasAnalyticChannelState = true;
+                        anyAnalyticChannelSet = true;
+                        piece->analyticExpectedPos = glm::vec3(static_cast<float>(p3d.x), static_cast<float>(p3d.y), static_cast<float>(p3d.z));
+                        piece->analyticEndVel = glm::vec3(static_cast<float>(v3d.x), static_cast<float>(v3d.y), static_cast<float>(v3d.z));
+                        piece->analyticEndAngularVel = glm::vec3(static_cast<float>(w3d.x), static_cast<float>(w3d.y), static_cast<float>(w3d.z));
+                        piece->hasSinglePlaneAxis = false;
                     }
-                    else
+                }
+                else
+                {
+                    const glm::dvec3 avgForce = forceSumTotal / static_cast<double>(kSubSteps);
+                    const glm::dvec3 avgTorque = torqueSumTotal / static_cast<double>(kSubSteps);
+                    if (std::isfinite(avgForce.x) && std::isfinite(avgForce.y) && std::isfinite(avgForce.z) &&
+                        std::isfinite(avgTorque.x) && std::isfinite(avgTorque.y) && std::isfinite(avgTorque.z))
                     {
-                        // Apply integrated average force at ball COM and tangential torque separately
-                        // so spin torque (r x F_t) is applied once without double-counting.
-                        bi->AddForce(ballBodyID, JPH::Vec3(
-                            static_cast<float>(avgForce.x),
-                            static_cast<float>(avgForce.y),
-                            static_cast<float>(avgForce.z)));
-                        bi->AddTorque(ballBodyID, JPH::Vec3(
-                            static_cast<float>(avgTorque.x),
-                            static_cast<float>(avgTorque.y),
-                            static_cast<float>(avgTorque.z)));
-                        bi->ActivateBody(ballBodyID);
+                        if (piece->customSolverManaged)
+                        {
+                            piece->customPendingForce += glm::vec3(
+                                static_cast<float>(avgForce.x),
+                                static_cast<float>(avgForce.y),
+                                static_cast<float>(avgForce.z));
+                            piece->customPendingTorque += glm::vec3(
+                                static_cast<float>(avgTorque.x),
+                                static_cast<float>(avgTorque.y),
+                                static_cast<float>(avgTorque.z));
+                            piece->customRollerPending = true;
+                        }
+                        else
+                        {
+                            // Apply integrated average force at ball COM and tangential torque separately
+                            // so spin torque (r x F_t) is applied once without double-counting.
+                            bi->AddForce(ballBodyID, JPH::Vec3(
+                                static_cast<float>(avgForce.x),
+                                static_cast<float>(avgForce.y),
+                                static_cast<float>(avgForce.z)));
+                            bi->AddTorque(ballBodyID, JPH::Vec3(
+                                static_cast<float>(avgTorque.x),
+                                static_cast<float>(avgTorque.y),
+                                static_cast<float>(avgTorque.z)));
+                            bi->ActivateBody(ballBodyID);
+                        }
                     }
                 }
 
@@ -1843,6 +2012,8 @@ namespace FRCBananaSim::Interaction::Systems
 
                     bi.SetLinearVelocity(ballBodyID, JPH::Vec3(finalVel.x, finalVel.y, finalVel.z));
                     bi.SetAngularVelocity(ballBodyID, JPH::Vec3(finalAng.x, finalAng.y, finalAng.z));
+                    piece->linearVelocity = finalVel;
+                    piece->angularVelocity = finalAng;
 
                     if (pieceRb)
                     {
@@ -1855,6 +2026,8 @@ namespace FRCBananaSim::Interaction::Systems
             {
                 bi.SetLinearVelocity(ballBodyID, JPH::Vec3(piece->analyticEndVel.x, piece->analyticEndVel.y, piece->analyticEndVel.z));
                 bi.SetAngularVelocity(ballBodyID, JPH::Vec3(piece->analyticEndAngularVel.x, piece->analyticEndAngularVel.y, piece->analyticEndAngularVel.z));
+                piece->linearVelocity = piece->analyticEndVel;
+                piece->angularVelocity = piece->analyticEndAngularVel;
                 if (pieceRb)
                 {
                     pieceRb->linearVelocity = piece->analyticEndVel;

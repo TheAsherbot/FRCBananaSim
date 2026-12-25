@@ -699,10 +699,16 @@ namespace FRCBananaSim::Tools::MechanismBench
     {
         if (!scene_ || assembledRobot_.chassisEntity == Core::ECS::Core::invalidEntity) return;
         if (!pinBaseRigidly_) return;
+        const glm::quat rot = EulerDegToQuat(mountTiltDeg_);
         if (auto* tc = scene_->GetComponent<Core::ECS::Components::TransformComponent>(assembledRobot_.chassisEntity))
         {
             tc->position = mountOffsetEngine_;
-            tc->rotation = EulerDegToQuat(mountTiltDeg_);
+            tc->rotation = rot;
+        }
+        if (auto* wt = scene_->GetComponent<Core::ECS::Components::WorldTransformComponent>(assembledRobot_.chassisEntity))
+        {
+            wt->worldPosition = mountOffsetEngine_;
+            wt->worldRotation = rot;
         }
     }
 
@@ -953,13 +959,13 @@ namespace FRCBananaSim::Tools::MechanismBench
                     assembledRobot_.dispatcher->StepClosedLoopControllers(stepInputs, robotOutputs_, Session::kPlantStepDt);
                 Robot::RobotAssembler::ApplyInputs(assembledRobot_, stepInputs, *scene_);
                 Robot::RobotAssembler::StepPrePhysicsPipeline(assembledRobot_, Session::kPlantStepDt, rollerDt);
-                if (runJolt && assembledRobot_.physicsSystem)
-                {
-                    assembledRobot_.physicsSystem->FixedUpdate(dt);
-                }
                 if (runJolt && assembledRobot_.flightAerodynamicsSystem)
                 {
                     assembledRobot_.flightAerodynamicsSystem->FixedUpdate(dt);
+                }
+                if (runJolt && assembledRobot_.physicsSystem)
+                {
+                    assembledRobot_.physicsSystem->FixedUpdate(dt);
                 }
                 Robot::RobotAssembler::StepPostPhysicsPipeline(assembledRobot_, Session::kPlantStepDt, runJolt);
                 Robot::RobotAssembler::AssembleOutputs(assembledRobot_, robotOutputs_);
@@ -976,6 +982,15 @@ namespace FRCBananaSim::Tools::MechanismBench
     {
         (void)dt;
         if (!scene_) return;
+
+        if (paused_ && assembledRobot_.isSuccess)
+        {
+            UpdateMountPose();
+            if (assembledRobot_.jointKinematicsSystem)
+            {
+                assembledRobot_.jointKinematicsSystem->FixedUpdate(0.0);
+            }
+        }
 
         spawnerPanel_.HandleViewportPlacement(camera, window, jolt_);
 

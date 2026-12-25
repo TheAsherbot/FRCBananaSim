@@ -11,6 +11,10 @@
 #include "Robot/Mechanisms/Components/FlywheelComponent.h"
 #include "Robot/Mechanisms/Systems/FlywheelSystem.h"
 #include "Robot/RobotAssembler.h"
+#include "Robot/MechanismIsolation.h"
+#include "Playground/RobotSession.h"
+#include "Field/FieldSchema.h"
+#include "Physics/FieldColliderBodies.h"
 #include "Robot/Schema/RobotSchemaLoader.h"
 #include "Physics/JoltContext.h"
 #include "Physics/Components/RigidBodyComponent.h"
@@ -387,6 +391,357 @@ namespace FRCBananaSim::Tests
                 // 2. Flywheel load torque was processed and reset
                 TEST_EXPECT_NEAR(ctx, fw->externalLoadTorqueNm, 0.0, 1e-6);
             }
+        }
+
+        // =========================================================================
+        // 7. Regression: Rigid-Core Anti-Clipping, Secant Handoff, & Auto CCD (SS7)
+        // =========================================================================
+        {
+            std::cout << "  -> SS7: High-Speed Rigid-Core Anti-Clipping & Automatic GamePiece CCD\n";
+
+            std::string mPath = "FRCBananaSim/Resources/Robots/Shooter SIm Test/manifest.json";
+            std::string sPath = "FRCBananaSim/Resources/Robots/Shooter SIm Test/sidecar.json";
+            std::string matPath = "FRCBananaSim/Resources/Config/materials.json";
+            if (!std::filesystem::exists(mPath)) { mPath = "../" + mPath; sPath = "../" + sPath; matPath = "../" + matPath; }
+
+            RobotSchemaLoader loader;
+            TEST_EXPECT_TRUE(ctx, loader.LoadRobot(mPath, sPath, matPath));
+            if (loader.LoadRobot(mPath, sPath, matPath))
+            {
+                MechanismIsolationOptions isoOpts;
+                isoOpts.selectedMechanisms = { "Top Roller", "Bottom Roller " };
+                isoOpts.includeCoupledAndChildMechanisms = true;
+                isoOpts.includeRootLinkColliders = false;
+                RobotManifest isoMan; RobotSidecar isoSide; MechanismIsolationReport isoRep;
+                TEST_EXPECT_TRUE(ctx, BuildIsolatedManifestAndSidecar(
+                    loader.GetManifest(), loader.GetSidecar(), isoOpts, isoMan, isoSide, isoRep));
+
+                // SS7a: Direct 15 m/s head-on impact into a thin 25 mm rigid roller must never clip into core or tunnel
+                {
+                    Physics::JoltContext jolt;
+                    TEST_EXPECT_TRUE(ctx, jolt.Initialize());
+                    Scene scene;
+                    glm::vec3 mountPos(0.0f, 0.500f, 0.0f);
+                    glm::quat mountRot = glm::angleAxis(glm::radians(90.0f), glm::vec3(0, 1, 0));
+                    AssembleOptions opts; opts.pinRootKinematic = true; opts.disableSwerve = true;
+                    RobotAssembler assembler(scene, &jolt);
+                    auto robot = assembler.Assemble(isoMan, isoSide, loader.GetMaterials(), mountPos, mountRot, nullptr, nullptr, nullptr, 0, nullptr, opts);
+                    TEST_EXPECT_TRUE(ctx, robot.isSuccess);
+
+                    // Find bottom roller center
+                    glm::vec3 botCenter(0.0f);
+                    double botRadius = 0.025;
+                    for (auto e : scene.Query<Robot::Mechanisms::Components::RollerComponent>())
+                    {
+                        auto* r = scene.GetComponent<Robot::Mechanisms::Components::RollerComponent>(e);
+                        auto* wt = scene.GetComponent<WorldTransformComponent>(r->linkEntity);
+                        glm::vec3 c = wt->worldPosition + wt->worldRotation * r->centerLocalM;
+                        if (r->name.find("Bottom") != std::string::npos) { botCenter = c; botRadius = r->radiusM; }
+                    }
+
+                    Session::BallParams bp;
+                    bp.diameterM = 0.0910f; bp.sizeM = glm::vec3(0.0910f);
+                    bp.massKg = 0.220f; bp.friction = 0.65f; bp.restitution = 0.30f; bp.complianceK = 45000.0;
+                    bp.gravityFactor = 0.0f;
+                    const double rBall = 0.5 * bp.diameterM;
+
+                    // Launch straight at the bottom roller center at 15 m/s along +X
+                    auto ball = Session::SpawnGamePieceBall(scene, robot, botCenter + glm::vec3(-0.18f, 0.0f, 0.0f), glm::vec3(15.0f, 0.0f, 0.0f), bp, false);
+                    double minDist = 1e9;
+                    bool tunneledPastCenter = false;
+                    bool ccdEnabledInJolt = false;
+
+                    for (int t = 0; t < 40; ++t)
+                    {
+                        for (int sub = 0; sub < 5; ++sub)
+                        {
+                            bool runJolt = (sub == 4);
+                            RobotAssembler::StepPrePhysicsPipeline(robot, 0.001, runJolt ? 0.005 : 0.0);
+                            if (runJolt && robot.physicsSystem) robot.physicsSystem->FixedUpdate(0.005);
+                            RobotAssembler::StepPostPhysicsPipeline(robot, 0.001, runJolt);
+                        }
+                        auto* tc = scene.GetComponent<TransformComponent>(ball);
+                        auto* rb = scene.GetComponent<RigidBodyComponent>(ball);
+                        const double d = glm::length(glm::vec2(tc->position.x - botCenter.x, tc->position.y - botCenter.y));
+                        minDist = std::min(minDist, d);
+                        if (tc->position.x > botCenter.x) tunneledPastCenter = true;
+                        if (rb && jolt.GetBodyInterface().GetMotionQuality(rb->bodyID) == JPH::EMotionQuality::LinearCast)
+                            ccdEnabledInJolt = true;
+                    }
+
+                    TEST_EXPECT_FALSE(ctx, tunneledPastCenter);
+                    TEST_EXPECT_TRUE(ctx, minDist >= botRadius + 0.12 * rBall);
+                    TEST_EXPECT_TRUE(ctx, ccdEnabledInJolt);
+                }
+
+                // SS7b: High-speed (15 m/s) ball-to-ball collision with automatic LinearCast CCD
+                {
+                    Physics::JoltContext jolt;
+                    TEST_EXPECT_TRUE(ctx, jolt.Initialize());
+                    Scene scene;
+                    glm::vec3 mountPos(0.0f, 5.0f, 0.0f); // Keep rollers out of the way
+                    AssembleOptions opts; opts.pinRootKinematic = true; opts.disableSwerve = true;
+                    RobotAssembler assembler(scene, &jolt);
+                    auto robot = assembler.Assemble(isoMan, isoSide, loader.GetMaterials(), mountPos, glm::quat(1, 0, 0, 0), nullptr, nullptr, nullptr, 0, nullptr, opts);
+                    TEST_EXPECT_TRUE(ctx, robot.isSuccess);
+
+                    Session::BallParams bp;
+                    bp.diameterM = 0.0910f; bp.sizeM = glm::vec3(0.0910f);
+                    bp.massKg = 0.220f; bp.friction = 0.65f; bp.restitution = 0.40f; bp.complianceK = 45000.0;
+                    bp.gravityFactor = 0.0f;
+
+                    auto fastBall = Session::SpawnGamePieceBall(scene, robot, glm::vec3(-0.30f, 0.50f, 0.0f), glm::vec3(15.0f, 0.0f, 0.0f), bp, false);
+                    auto targetBall = Session::SpawnGamePieceBall(scene, robot, glm::vec3(0.0f, 0.50f, 0.0f), glm::vec3(0.0f), bp, false);
+
+                    double minSep = 1e9;
+                    for (int t = 0; t < 20; ++t)
+                    {
+                        if (robot.physicsSystem) robot.physicsSystem->FixedUpdate(0.005);
+                        auto* tA = scene.GetComponent<TransformComponent>(fastBall);
+                        auto* tB = scene.GetComponent<TransformComponent>(targetBall);
+                        minSep = std::min(minSep, static_cast<double>(glm::distance(tA->position, tB->position)));
+                    }
+
+                    auto* rbB = scene.GetComponent<RigidBodyComponent>(targetBall);
+                    const JPH::Vec3 vB = jolt.GetBodyInterface().GetLinearVelocity(rbB->bodyID);
+                    TEST_EXPECT_TRUE(ctx, vB.GetX() > 8.0f); // Target ball cleanly received impact momentum
+                    TEST_EXPECT_TRUE(ctx, minSep > 0.065);   // Did not tunnel/clip through target ball center
+                }
+
+                // SS7c: End-to-end Shooter SIm Test + Field/field.json goal scoring (live mount pose + 12V spin-up)
+                {
+                    Field::FieldManifest fm;
+                    std::string ferr;
+                    std::string fPath = "FRCBananaSim/Resources/Fields/Field/field.json";
+                    if (!std::filesystem::exists(fPath)) fPath = "../" + fPath;
+                    if (Field::LoadFieldManifest(fPath, fm, ferr))
+                    {
+                        Physics::JoltContext jolt;
+                        TEST_EXPECT_TRUE(ctx, jolt.Initialize());
+                        Scene scene;
+                        Physics::CreateFieldColliderBodies(jolt, fm);
+
+                        auto floorEnt = scene.CreateEntity();
+                        TransformComponent ft; ft.position = { 0.0f, -0.05f, 0.0f };
+                        scene.AddComponent(floorEnt, ft);
+                        RigidBodyComponent frb; frb.motionType = BodyMotionType::Static; frb.friction = 0.85f; frb.restitution = 0.05f;
+                        scene.AddComponent(floorEnt, frb);
+                        ColliderComponent fcol; fcol.shape = ColliderShape::Box; fcol.boxHalfExtents = { 10.0f, 0.05f, 10.0f }; fcol.isGround = true;
+                        scene.AddComponent(floorEnt, fcol);
+
+                        AssembleOptions opts; opts.pinRootKinematic = true; opts.disableSwerve = true;
+                        RobotAssembler assembler(scene, &jolt);
+                        auto robot = assembler.Assemble(isoMan, isoSide, loader.GetMaterials(), { 0.0f, 0.5f, 0.0f }, glm::quat(1, 0, 0, 0), nullptr, nullptr, nullptr, 0, nullptr, opts);
+                        TEST_EXPECT_TRUE(ctx, robot.isSuccess);
+                        robot.physicsSystem->RegisterExternalEntities({ floorEnt });
+
+                        const glm::vec3 mountPos(-1.829f, 0.500f, -0.200f);
+                        const glm::quat mountRot = glm::angleAxis(glm::radians(90.0f), glm::vec3(0, 1, 0)) *
+                                                   glm::angleAxis(glm::radians(-45.0f), glm::vec3(1, 0, 0));
+
+                        Control::SimInputs inputs;
+                        inputs.robotEnabled = true;
+                        if (robot.deviceSlotMap)
+                        {
+                            for (const auto& c : robot.deviceSlotMap->Controllers())
+                            {
+                                inputs.motorCommands[c.slot].mode = Control::MotorControlMode::Voltage;
+                                inputs.motorCommands[c.slot].demand = 12.0;
+                            }
+                        }
+
+                        // Spin up at +12V with live mount pose updates to full steady-state (~5600 RPM)
+                        for (int t = 0; t < 3500; ++t)
+                        {
+                            if (auto* tc = scene.GetComponent<TransformComponent>(robot.chassisEntity)) { tc->position = mountPos; tc->rotation = mountRot; }
+                            if (auto* wt = scene.GetComponent<WorldTransformComponent>(robot.chassisEntity)) { wt->worldPosition = mountPos; wt->worldRotation = mountRot; }
+                            for (int sub = 0; sub < 5; ++sub)
+                            {
+                                bool runJolt = (sub == 4);
+                                RobotAssembler::ApplyInputs(robot, inputs, scene);
+                                RobotAssembler::StepPrePhysicsPipeline(robot, 0.001, runJolt ? 0.005 : 0.0);
+                                if (runJolt && robot.flightAerodynamicsSystem) robot.flightAerodynamicsSystem->FixedUpdate(0.005);
+                                if (runJolt && robot.physicsSystem) robot.physicsSystem->FixedUpdate(0.005);
+                                RobotAssembler::StepPostPhysicsPipeline(robot, 0.001, runJolt);
+                            }
+                        }
+
+                        // Regression: Sphere named "Game Piece" (no "Ball"/"Sphere" in name, even if caller passes stale innerRadiusM)
+                        // must use sphere contact, never misclassify as a flat disk (which caused 22 m/s blowups against bottom roller).
+                        {
+                            for (auto& [mName, mEnt] : robot.mechanismEntities)
+                            {
+                                if (auto* fw = scene.GetComponent<Robot::Mechanisms::Components::FlywheelComponent>(mEnt))
+                                    fw->angularVelocityRadPerSec = 645.0;
+                            }
+                            const glm::quat revRot = glm::angleAxis(glm::radians(-90.0f), glm::vec3(0, 1, 0)) *
+                                                     glm::angleAxis(glm::radians(45.0f), glm::vec3(1, 0, 0));
+                            Session::BallParams bp;
+                            bp.name = "Game Piece";
+                            bp.shape = "Sphere";
+                            bp.innerRadiusM = 0.127; // Stale torus default must be ignored for Sphere
+                            bp.diameterM = 0.0910f; bp.sizeM = glm::vec3(0.0910f);
+                            bp.massKg = 0.220f; bp.friction = 0.65f; bp.restitution = 0.35f; bp.complianceK = 45000.0;
+                            const float elR = glm::radians(60.0f), azR = glm::radians(90.0f);
+                            const glm::vec3 vInit(2.50f * std::cos(elR) * std::sin(azR), 2.50f * std::sin(elR), 2.50f * std::cos(elR) * std::cos(azR));
+                            auto ball = Session::SpawnGamePieceBall(scene, robot, { -1.900f, 0.425f, -0.200f }, vInit, bp, false);
+                            float maxSpd = 0.0f;
+                            for (int t = 0; t < 30; ++t)
+                            {
+                                if (auto* tc = scene.GetComponent<TransformComponent>(robot.chassisEntity)) { tc->position = mountPos; tc->rotation = revRot; }
+                                if (auto* wt = scene.GetComponent<WorldTransformComponent>(robot.chassisEntity)) { wt->worldPosition = mountPos; wt->worldRotation = revRot; }
+                                for (int sub = 0; sub < 5; ++sub)
+                                {
+                                    bool runJolt = (sub == 4);
+                                    RobotAssembler::ApplyInputs(robot, inputs, scene);
+                                    RobotAssembler::StepPrePhysicsPipeline(robot, 0.001, runJolt ? 0.005 : 0.0);
+                                    if (runJolt && robot.flightAerodynamicsSystem) robot.flightAerodynamicsSystem->FixedUpdate(0.005);
+                                    if (runJolt && robot.physicsSystem) robot.physicsSystem->FixedUpdate(0.005);
+                                    RobotAssembler::StepPostPhysicsPipeline(robot, 0.001, runJolt);
+                                }
+                                auto* rb = scene.GetComponent<RigidBodyComponent>(ball);
+                                maxSpd = std::max(maxSpd, jolt.GetBodyInterface().GetLinearVelocity(rb->bodyID).Length());
+                            }
+                            TEST_EXPECT_TRUE(ctx, maxSpd < 6.0f); // Clean low-speed rejection, never 22 m/s disk blowup
+                            robot.physicsSystem->DestroyBody(ball);
+                            scene.DestroyEntity(ball);
+                        }
+
+                        // SS7d: Deep-overlap stability against spinning 6167 RPM rigid roller (no Euler densification/friction explosion)
+                        {
+                            for (auto& [mName, mEnt] : robot.mechanismEntities)
+                            {
+                                if (auto* fw = scene.GetComponent<Robot::Mechanisms::Components::FlywheelComponent>(mEnt))
+                                    fw->angularVelocityRadPerSec = 645.0;
+                            }
+                            Session::BallParams bp;
+                            bp.name = "Game Piece";
+                            bp.shape = "Sphere";
+                            bp.diameterM = 0.0910f; bp.sizeM = glm::vec3(0.0910f);
+                            bp.massKg = 0.220f; bp.friction = 0.65f; bp.restitution = 0.35f; bp.complianceK = 45000.0;
+                            auto ball = Session::SpawnGamePieceBall(scene, robot, { -1.900f, 0.520f, -0.200f }, { 1.25f, 2.16f, 0.0f }, bp, false);
+                            float maxSpd = 0.0f;
+                            for (int t = 0; t < 20; ++t)
+                            {
+                                if (auto* tc = scene.GetComponent<TransformComponent>(robot.chassisEntity)) { tc->position = mountPos; tc->rotation = mountRot; }
+                                if (auto* wt = scene.GetComponent<WorldTransformComponent>(robot.chassisEntity)) { wt->worldPosition = mountPos; wt->worldRotation = mountRot; }
+                                for (int sub = 0; sub < 5; ++sub)
+                                {
+                                    bool runJolt = (sub == 4);
+                                    RobotAssembler::ApplyInputs(robot, inputs, scene);
+                                    RobotAssembler::StepPrePhysicsPipeline(robot, 0.001, runJolt ? 0.005 : 0.0);
+                                    if (runJolt && robot.flightAerodynamicsSystem) robot.flightAerodynamicsSystem->FixedUpdate(0.005);
+                                    if (runJolt && robot.physicsSystem) robot.physicsSystem->FixedUpdate(0.005);
+                                    RobotAssembler::StepPostPhysicsPipeline(robot, 0.001, runJolt);
+                                }
+                                auto* rb = scene.GetComponent<RigidBodyComponent>(ball);
+                                maxSpd = std::max(maxSpd, jolt.GetBodyInterface().GetLinearVelocity(rb->bodyID).Length());
+                            }
+                            TEST_EXPECT_TRUE(ctx, maxSpd < 20.0f); // Bounded by roller rim speed (17.7 m/s), never 479 m/s
+                            robot.physicsSystem->DestroyBody(ball);
+                            scene.DestroyEntity(ball);
+                        }
+
+                        // Verify both 49.7 deg (no backward blowup) and 40.0 deg (scores in goal) at full RPM using "Game Piece" name
+                        for (float testEl : { 49.7f, 40.0f })
+                        {
+                            Session::BallParams bp;
+                            bp.name = "Game Piece";
+                            bp.shape = "Sphere";
+                            bp.diameterM = 0.0910f; bp.sizeM = glm::vec3(0.0910f);
+                            bp.massKg = 0.220f; bp.friction = 0.65f; bp.restitution = 0.35f; bp.complianceK = 45000.0;
+                            const float elR = glm::radians(testEl), azR = glm::radians(90.0f);
+                            const glm::vec3 vInit(2.50f * std::cos(elR) * std::sin(azR), 2.50f * std::sin(elR), 2.50f * std::cos(elR) * std::cos(azR));
+                            auto ball = Session::SpawnGamePieceBall(scene, robot, { -1.900f, 0.425f, -0.200f }, vInit, bp, false);
+
+                            bool scoredInGoal = false;
+                            glm::vec3 peakPos(-100.0f), exitVel(0.0f);
+                            bool gotExit = false;
+                            for (int t = 0; t < 250; ++t)
+                            {
+                                if (auto* tc = scene.GetComponent<TransformComponent>(robot.chassisEntity)) { tc->position = mountPos; tc->rotation = mountRot; }
+                                if (auto* wt = scene.GetComponent<WorldTransformComponent>(robot.chassisEntity)) { wt->worldPosition = mountPos; wt->worldRotation = mountRot; }
+                                for (int sub = 0; sub < 5; ++sub)
+                                {
+                                    bool runJolt = (sub == 4);
+                                    RobotAssembler::ApplyInputs(robot, inputs, scene);
+                                    RobotAssembler::StepPrePhysicsPipeline(robot, 0.001, runJolt ? 0.005 : 0.0);
+                                    if (runJolt && robot.flightAerodynamicsSystem) robot.flightAerodynamicsSystem->FixedUpdate(0.005);
+                                    if (runJolt && robot.physicsSystem) robot.physicsSystem->FixedUpdate(0.005);
+                                    RobotAssembler::StepPostPhysicsPipeline(robot, 0.001, runJolt);
+                                }
+                                auto* tc = scene.GetComponent<TransformComponent>(ball);
+                                auto* rb = scene.GetComponent<RigidBodyComponent>(ball);
+                                if (tc && rb && !rb->bodyID.IsInvalid())
+                                {
+                                    const JPH::Vec3 jv = jolt.GetBodyInterface().GetLinearVelocity(rb->bodyID);
+                                    if (!gotExit && tc->position.x > -1.70f) { gotExit = true; exitVel = { jv.GetX(), jv.GetY(), jv.GetZ() }; }
+                                    if (tc->position.y > peakPos.y) peakPos = tc->position;
+                                    if (tc->position.x > -0.36f && tc->position.x < -0.10f &&
+                                        tc->position.y > 1.25f && tc->position.y < 1.60f &&
+                                        tc->position.z > -0.45f && tc->position.z < 0.05f &&
+                                        jv.GetX() < 1.0f)
+                                    {
+                                        scoredInGoal = true;
+                                    }
+                                }
+                            }
+                            TEST_EXPECT_TRUE(ctx, gotExit);
+                            TEST_EXPECT_TRUE(ctx, exitVel.x > 1.5f && exitVel.y > 1.0f); // Always launches forward, never flung backward
+                            if (testEl < 45.0f) TEST_EXPECT_TRUE(ctx, scoredInGoal);
+                            robot.physicsSystem->DestroyBody(ball);
+                            scene.DestroyEntity(ball);
+                        }
+                    }
+                }
+            }
+        }
+
+        // -------------------------------------------------------------------------
+        // SS8: EvaluateDiskContact handles rollers both above and below a flat disk
+        // -------------------------------------------------------------------------
+        {
+            std::cout << "  -> SS8: EvaluateDiskContact top and bottom roller symmetry\n";
+
+            RollerSpec roller;
+            roller.radiusM = 0.0254;
+            roller.lengthM = 0.30;
+            roller.isRigidWheel = true;
+            roller.frictionMu = 0.70;
+            roller.restitutionE = 0.30;
+
+            DiskSpec disk; // Default 2024 Note (thickness 0.0508 m -> halfThick = 0.0254 m)
+            DiskKinematics dk;
+            dk.position = { 0.0f, 0.50f, 0.0f };
+            dk.planeNormal = { 0.0f, 1.0f, 0.0f };
+
+            // Roller 4 mm compressed into the TOP face (+Y side): y = 0.50 + 0.0254 + 0.0254 - 0.004 = 0.5468
+            RollerKinematics rkTop;
+            rkTop.center = { 0.15f, 0.5468f, 0.0f };
+            rkTop.axis = { 0.0f, 0.0f, 1.0f };
+            rkTop.angularVelocityRadS = -100.0;
+
+            // Symmetric roller 4 mm compressed into the BOTTOM face (-Y side): y = 0.50 - 0.0254 - 0.0254 + 0.004 = 0.4532
+            RollerKinematics rkBot;
+            rkBot.center = { 0.15f, 0.4532f, 0.0f };
+            rkBot.axis = { 0.0f, 0.0f, 1.0f };
+            rkBot.angularVelocityRadS = 100.0;
+
+            const ContactResponse resTop = RollerBallContactModel::EvaluateDiskContact(roller, disk, rkTop, dk);
+            const ContactResponse resBot = RollerBallContactModel::EvaluateDiskContact(roller, disk, rkBot, dk);
+
+            TEST_EXPECT_TRUE(ctx, resTop.hasContact && resBot.hasContact);
+            TEST_EXPECT_NEAR(ctx, resTop.penetrationM, 0.004, 1e-4);
+            TEST_EXPECT_NEAR(ctx, resBot.penetrationM, 0.004, 1e-4);
+            TEST_EXPECT_NEAR(ctx, resTop.normalForceN, resBot.normalForceN, 1e-3);
+            TEST_EXPECT_TRUE(ctx, resTop.contactNormalWorld.y < -0.99f); // Top roller pushes disk down (-Y)
+            TEST_EXPECT_TRUE(ctx, resBot.contactNormalWorld.y > 0.99f);  // Bottom roller pushes disk up (+Y)
+
+            // Roller far below the bottom face must NOT report phantom contact (previously hAboveTop < 0 caused ~100 mm penetration!)
+            RollerKinematics rkFarBelow = rkBot;
+            rkFarBelow.center.y = 0.35f;
+            const ContactResponse resFar = RollerBallContactModel::EvaluateDiskContact(roller, disk, rkFarBelow, dk);
+            TEST_EXPECT_TRUE(ctx, !resFar.hasContact);
         }
     }
 }

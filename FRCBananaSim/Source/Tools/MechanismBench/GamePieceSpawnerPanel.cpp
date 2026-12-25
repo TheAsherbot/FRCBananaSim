@@ -421,7 +421,22 @@ namespace FRCBananaSim::Tools::MechanismBench
                 if (dist > 1e-4f)
                 {
                     const float speed = std::max(0.5f, sp.speedMps);
-                    sp.velocityEngine = (diff / dist) * speed;
+                    glm::vec3 launchDir = diff / dist;
+                    const float g = 9.81f * sp.EffectiveGravityFactor();
+                    const float dx = std::hypot(diff.x, diff.z);
+                    if (g > 1e-4f && dx > 1e-4f)
+                    {
+                        const float v2 = speed * speed;
+                        const float disc = v2 * v2 - g * (g * dx * dx + 2.0f * diff.y * v2);
+                        if (disc >= 0.0f)
+                        {
+                            const float tanTheta = (v2 - std::sqrt(disc)) / (g * dx);
+                            const float cosTheta = 1.0f / std::sqrt(1.0f + tanTheta * tanTheta);
+                            const float sinTheta = tanTheta * cosTheta;
+                            launchDir = glm::vec3((diff.x / dx) * cosTheta, sinTheta, (diff.z / dx) * cosTheta);
+                        }
+                    }
+                    sp.velocityEngine = launchDir * speed;
                     SyncPolarFromCartesian(sp);
                 }
             }
@@ -555,6 +570,16 @@ namespace FRCBananaSim::Tools::MechanismBench
             if (ImGui::Combo("Shape", &shapeIdx, shapes, IM_ARRAYSIZE(shapes)))
             {
                 sp.piece.shape = shapes[shapeIdx];
+                if (sp.piece.shape == "Torus")
+                {
+                    const float od = std::max(sp.piece.sizeNwuM.x, sp.piece.sizeNwuM.y);
+                    if (sp.piece.innerRadiusM <= 1e-4f || sp.piece.innerRadiusM >= od * 0.45f)
+                        sp.piece.innerRadiusM = od * 0.34f;
+                }
+                else
+                {
+                    sp.piece.innerRadiusM = 0.0f;
+                }
                 if (sp.piece.shape == "Compound" && sp.piece.subShapes.empty())
                 {
                     Field::PieceSubShape s;

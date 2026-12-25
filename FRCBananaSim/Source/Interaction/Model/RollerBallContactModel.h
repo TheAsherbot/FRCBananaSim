@@ -197,9 +197,25 @@ namespace FRCBananaSim::Interaction::Model
             double ballRadiusM = 0.0800;
             double rSum = 0.1308;
             double kEff = 35000.0;
+            double eEff = 0.30;
             double alphaPrefactor = 1.05; // 1.5 * (1 - eEff)
             double muEff = 0.65;
+            bool isRigidWheel = true;
+            double deltaDensifyM = 0.028; // Elastic foam limit before cell collapse densification
+            double densifySpanM = 0.020;  // Remaining compressible thickness before rigid core lockup
         };
+
+        /**
+         * @brief Smooth C1 foam-densification / solid-core barrier force beyond the elastic foam regime.
+         * Returns 0 for delta <= deltaDensifyM (preserving pure Hunt-Crossley in normal nip squeeze),
+         * and rises smoothly as foam cells collapse toward the impenetrable roller core.
+         */
+        static double CalculateCoreDensificationForce(
+            double penetrationM,
+            double deltaDensifyM,
+            double densifySpanM,
+            double effectiveK,
+            double dampingTerm);
 
         /** Precompute invariant stiffness, friction, restitution, and geometry terms once per pair. */
         static PreparedRollerBall PrepareRollerBall(

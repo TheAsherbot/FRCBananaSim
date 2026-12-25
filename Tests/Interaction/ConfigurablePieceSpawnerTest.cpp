@@ -163,6 +163,32 @@ namespace FRCBananaSim::Tests
                 TEST_EXPECT_TRUE(ctx, oldLoaded.fieldJsonPath.empty());
                 std::filesystem::remove(tmp);
             }
+
+            // Field-pack sphere named "Game Piece" must have innerRadiusM == 0 (never misclassified as a Torus/Note),
+            // and legacy saved Sphere presets with stale innerRadiusM must be sanitized on load.
+            {
+                Field::PieceType pt;
+                pt.id = "game_piece";
+                pt.name = "Game Piece";
+                pt.shape = "Sphere";
+                pt.diameterM = 0.0910;
+                pt.sizeM = { 0.0910, 0.0910, 0.0910 };
+                pt.massKg = 0.220;
+                const GamePieceConfig cfg = GamePieceConfig::FromFieldPieceType(pt);
+                TEST_EXPECT_NEAR(ctx, cfg.innerRadiusM, 0.0, 1e-6);
+                const Session::BallParams bp = cfg.ToBallParams(1.0f, true, glm::quat(1, 0, 0, 0), glm::vec3(0.0f));
+                TEST_EXPECT_NEAR(ctx, bp.innerRadiusM, 0.0, 1e-6);
+
+                const auto tmpPiece = std::filesystem::temp_directory_path() / "bananasim_stale_sphere.piece.json";
+                {
+                    std::ofstream pf(tmpPiece);
+                    pf << "{\"name\":\"Game Piece\",\"shape\":\"Sphere\",\"sizeNwuM\":[0.091,0.091,0.091],\"innerRadiusM\":0.127}";
+                }
+                GamePieceConfig loadedPiece;
+                TEST_EXPECT_TRUE(ctx, LoadGamePiecePreset(tmpPiece.string(), loadedPiece, err));
+                TEST_EXPECT_NEAR(ctx, loadedPiece.innerRadiusM, 0.0, 1e-6);
+                std::filesystem::remove(tmpPiece);
+            }
         }
     }
 }

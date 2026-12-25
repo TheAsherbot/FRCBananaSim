@@ -26,7 +26,7 @@ namespace FRCBananaSim::Tools::MechanismBench
         std::string name = "6\" Foam Ball";
         std::string shape = "Sphere"; ///< "Sphere", "Box", "Cylinder", "Capsule", "Cone", "Torus", "Compound"
         glm::vec3 sizeNwuM{ 0.1524f, 0.1524f, 0.1524f }; ///< Full dimensions in NWU meters (X=length, Y=width, Z=height)
-        float innerRadiusM = 0.127f; ///< Used for "Torus" (e.g. 2024 Note 10" ID)
+        float innerRadiusM = 0.0f; ///< Used only when shape == "Torus" (e.g. 2024 Note 10" ID = 0.127 m)
         float massKg = 0.250f;
         float friction = 0.75f;
         float restitution = 0.35f;

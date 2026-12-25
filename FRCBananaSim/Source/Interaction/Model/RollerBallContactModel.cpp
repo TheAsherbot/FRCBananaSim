@@ -50,6 +50,27 @@ namespace FRCBananaSim::Interaction::Model
         return std::max(0.0, force);
     }
 
+    double RollerBallContactModel::CalculateCoreDensificationForce(
+        double penetrationM,
+        double deltaDensifyM,
+        double densifySpanM,
+        double effectiveK,
+        double dampingTerm)
+    {
+        if (penetrationM <= deltaDensifyM || effectiveK <= 1e-9 || densifySpanM <= 1e-6)
+        {
+            return 0.0;
+        }
+        // Smooth C1 Gibson-Ashby-style foam densification ramp beyond the elastic regime.
+        // Stiffness grows smoothly from 1x to ~7x local Hertz tangent stiffness without a
+        // singular pole, keeping explicit sub-stepped integration energy-stable while the
+        // impulse-based rigid-core constraint handles extreme core impacts.
+        const double excess = std::min(penetrationM - deltaDensifyM, densifySpanM);
+        const double kTangent = 1.5 * effectiveK * std::sqrt(std::max(deltaDensifyM, 1e-4));
+        const double fElasticCore = 3.0 * kTangent * (excess * excess / densifySpanM);
+        return std::max(0.0, fElasticCore * std::max(dampingTerm, 0.0));
+    }
+
     RollerBallContactModel::PreparedRollerBall RollerBallContactModel::PrepareRollerBall(
         const RollerSpec& roller,
         const BallSpec& ball,
@@ -65,10 +86,14 @@ namespace FRCBananaSim::Interaction::Model
         prep.kEff = CalculateEffectiveStiffness(ball.complianceK, roller.complianceK, roller.isRigidWheel);
         const double rawE = roller.isRigidWheel ? ball.restitutionE : std::min(ball.restitutionE, roller.restitutionE);
         const double eEff = std::clamp(rawE, 0.0, 1.0);
+        prep.eEff = eEff;
         prep.alphaPrefactor = 1.5 * (1.0 - eEff);
         const double rMu = roller.frictionMu > 0.01 ? roller.frictionMu : 0.70;
         const double bMu = ball.surfaceFriction > 0.01 ? ball.surfaceFriction : 0.65;
         prep.muEff = (roller.isPairResolvedFriction && bMu >= 0.50) ? rMu : std::min(rMu, bMu);
+        prep.isRigidWheel = roller.isRigidWheel;
+        prep.deltaDensifyM = (roller.isRigidWheel ? 0.55 : 0.68) * ball.radiusM;
+        prep.densifySpanM = std::max(0.004, 0.30 * ball.radiusM);
         return prep;
     }
 
@@ -141,6 +166,11 @@ namespace FRCBananaSim::Interaction::Model
             if (dampingTerm > 0.0)
             {
                 fn = std::max(0.0, prep.kEff * (delta * std::sqrt(delta)) * dampingTerm);
+            }
+            if (delta > prep.deltaDensifyM)
+            {
+                fn += CalculateCoreDensificationForce(
+                    delta, prep.deltaDensifyM, prep.densifySpanM, prep.kEff, dampingTerm);
             }
         }
         outNormalForceN = fn;
@@ -242,12 +272,20 @@ namespace FRCBananaSim::Interaction::Model
         double compressionRate = -glm::dot(ballKin.linearVelocity - rollerKin.linearVelocity, normal);
         resp.compressionRateMPerS = compressionRate;
 
-        // 3. Normal Force (Hunt-Crossley with series compliance)
+        // 3. Normal Force (Hunt-Crossley with series compliance + foam densification core)
         double kEff = CalculateEffectiveStiffness(ball.complianceK, roller.complianceK, roller.isRigidWheel);
         double eEff = roller.isRigidWheel ? ball.restitutionE : std::min(ball.restitutionE, roller.restitutionE);
         double vApp = std::max(std::abs(rollerKin.angularVelocityRadS * roller.radiusM), 0.50);
 
         double fn = CalculateHuntCrossleyNormalForce(delta, compressionRate, kEff, eEff, vApp);
+        const double deltaDensify = (roller.isRigidWheel ? 0.55 : 0.68) * ball.radiusM;
+        if (delta > deltaDensify)
+        {
+            const double eClamped = std::clamp(eEff, 0.0, 1.0);
+            const double dampingTerm = 1.0 + (1.5 * (1.0 - eClamped) / vApp) * compressionRate;
+            fn += CalculateCoreDensificationForce(
+                delta, deltaDensify, std::max(0.004, 0.30 * ball.radiusM), kEff, dampingTerm);
+        }
         resp.normalForceN = fn;
 
         // 4. Tangential Friction Force
@@ -312,22 +350,24 @@ namespace FRCBananaSim::Interaction::Model
             return resp; // Outside axial reach
         }
 
-        // 2. Disk normal & vertical clearance
+        // 2. Disk normal & vertical clearance (symmetric for rollers above OR below the disk)
         glm::vec3 uDiskNormal = glm::length(diskKin.planeNormal) > 1e-4f
             ? glm::normalize(diskKin.planeNormal)
             : glm::vec3(0.0f, 1.0f, 0.0f);
         double halfThick = 0.5 * std::max(0.005, disk.thicknessM);
 
-        // Height of roller axle above disk center along disk normal
+        // Signed height of roller axle relative to disk center along disk normal
         double hRoller = glm::dot(axlePoint - diskKin.position, uDiskNormal);
-        double hAboveTop = hRoller - halfThick;
+        double signY = (hRoller >= 0.0) ? 1.0 : -1.0;
+        glm::vec3 faceNormal = uDiskNormal * static_cast<float>(signY); // Points from disk toward roller face
+        double hAboveFace = std::abs(hRoller) - halfThick;
 
-        if (hAboveTop > roller.radiusM)
+        if (hAboveFace > roller.radiusM)
         {
-            return resp; // Roller is entirely above the top surface
+            return resp; // Roller is clear of both top and bottom faces
         }
 
-        double deltaY = roller.radiusM - hAboveTop;
+        double deltaY = roller.radiusM - hAboveFace;
         if (deltaY <= 1e-7)
         {
             return resp; // No vertical penetration
@@ -375,19 +415,19 @@ namespace FRCBananaSim::Interaction::Model
 
         if (fwdMin <= 0.0 && fwdMax >= 0.0)
         {
-            // Direct roller squeeze on flat top surface of disk
+            // Direct roller squeeze on flat face of disk (pushes inward from roller toward disk)
             delta = deltaY;
-            normal = -uDiskNormal; // Pushes down into the disk
+            normal = -faceNormal;
             contactPoint = axlePoint + normal * static_cast<float>(roller.radiusM - 0.5 * delta);
         }
         else
         {
             // Nip contact on entering or exiting edge
             float closestEdgeFwd = (fwdMax < 0.0) ? static_cast<float>(fwdMax) : static_cast<float>(fwdMin);
-            glm::vec3 deltaR = -uDiskNormal * static_cast<float>(hAboveTop) + fwdDir * closestEdgeFwd;
+            glm::vec3 deltaR = -faceNormal * static_cast<float>(hAboveFace) + fwdDir * closestEdgeFwd;
             double d = glm::length(deltaR);
             delta = roller.radiusM - d;
-            if (delta <= 1e-7)
+            if (delta <= 1e-7 || d <= 1e-7)
             {
                 return resp; // No contact
             }

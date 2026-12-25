@@ -702,6 +702,7 @@ namespace FRCBananaSim::Session
         // from contact jitter and eat the whole frame.
         rb.allowSleeping = true;
         rb.spawnAsleep = params.spawnAsleep;
+        rb.useCCD = (glm::dot(velocity, velocity) > 2.25f);
         rb.linearVelocity = velocity;
         rb.angularVelocity = params.initialAngularVelocity;
         scene.AddComponent(ball, rb);
@@ -845,7 +846,7 @@ namespace FRCBananaSim::Session
         gp.aerodynamicsEnabled = params.aerodynamicsEnabled;
         gp.spec.name = params.name;
         gp.spec.outerRadiusM = static_cast<double>(radiusM);
-        gp.spec.innerRadiusM = params.innerRadiusM;
+        gp.spec.innerRadiusM = (params.shape == "Torus") ? params.innerRadiusM : 0.0;
         gp.spec.thicknessM = static_cast<double>(sizeNwu.z);
         gp.spec.massKg = static_cast<double>(params.massKg);
         gp.spec.crossSectionalAreaM2 = 3.141592653589793 *
