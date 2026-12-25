@@ -14,6 +14,7 @@
 #include "Tools/Configurator/Panels/CameraPanel.h"
 #include "Tools/Configurator/ConfiguratorState.h"
 #include "Tools/Configurator/Panels/ConfiguratorWidgets.h"
+#include "Actuation/BatteryModel.h"
 #include "Robot/Schema/RobotSchemaLoader.h"
 #include "Robot/Schema/RobotManifest.h"
 #include <glm/gtc/quaternion.hpp>
@@ -153,6 +154,9 @@ namespace FRCBananaSim::Tools::Configurator
         ImGui::SameLine();
         renderNavButton("Mass & Scale", ConfiguratorState::ActiveInspectorTab::MassReconciliation, btnW3);
 
+        // Row 4: Electrical & Battery
+        renderNavButton("Electrical / Battery", ConfiguratorState::ActiveInspectorTab::Electrical, availW);
+
         ImGui::Spacing();
         ImGui::Separator();
         ImGui::Spacing();
@@ -186,6 +190,9 @@ namespace FRCBananaSim::Tools::Configurator
             break;
         case ConfiguratorState::ActiveInspectorTab::Cameras:
             cameraPanel->Render(state);
+            break;
+        case ConfiguratorState::ActiveInspectorTab::Electrical:
+            RenderElectrical(state);
             break;
         }
 
@@ -1137,6 +1144,97 @@ namespace FRCBananaSim::Tools::Configurator
         }
 
         // 3. Fallback when nothing selected
-        ImGui::TextWrapped("Click any Link or Joint in the CAD Hierarchy tree to inspect physical and kinematic properties, or switch tabs above to configure Swerve or Mass Reconciliation.");
+        ImGui::TextWrapped("Click any Link or Joint in the CAD Hierarchy tree to inspect physical and kinematic properties, or switch tabs above to configure Swerve, Mechanisms, or Electrical.");
+    }
+
+    void InspectorPanel::RenderElectrical(ConfiguratorState& state)
+    {
+        ImGui::TextColored(ImVec4(1.0f, 0.84f, 0.0f, 1.0f), "BATTERY & ELECTRICAL BUS");
+        ImGui::Separator();
+
+        auto& el = state.sidecar.electrical;
+        const auto frc = Actuation::BatteryModel::FRCStandard();
+        const auto ftc = Actuation::BatteryModel::FTCStandard();
+        auto matchesModel = [&](const Actuation::BatteryModel& m) {
+            return std::abs(el.openCircuitVoltageV - m.GetNominalVoltage()) < 1e-3 &&
+                   std::abs(el.internalResistanceOhm - m.GetInternalResistance()) < 1e-4 &&
+                   std::abs(el.quiescentCurrentA - m.GetQuiescentCurrent()) < 1e-3 &&
+                   std::abs(el.brownoutWarningV - m.GetBrownoutWarningVoltage()) < 1e-3 &&
+                   std::abs(el.brownoutShutoffV - m.GetBrownoutCutoffVoltage()) < 1e-3 &&
+                   std::abs(el.brownoutRecoveryV - m.GetBrownoutRecoveryVoltage()) < 1e-3;
+        };
+
+        const bool isFrc = matchesModel(frc);
+        const bool isFtc = matchesModel(ftc);
+        ImGui::Text("Active Profile: ");
+        ImGui::SameLine();
+        if (isFtc)
+            ImGui::TextColored(ImVec4(0.35f, 0.90f, 1.0f, 1.0f), "FTC Standard (12V NiMH, 0.120 ohm)");
+        else if (isFrc)
+            ImGui::TextColored(ImVec4(0.40f, 0.95f, 0.45f, 1.0f), "FRC Standard (12.6V SLA, 0.023 ohm)");
+        else
+            ImGui::TextColored(ImVec4(1.0f, 0.84f, 0.25f, 1.0f), "Custom");
+
+        if (ImGui::CollapsingHeader("Battery Presets", ImGuiTreeNodeFlags_DefaultOpen))
+        {
+            const float availW = ImGui::GetContentRegionAvail().x;
+            const float spacing = ImGui::GetStyle().ItemSpacing.x;
+            const float btnW = std::max(80.0f, (availW - spacing) * 0.5f);
+            if (ImGui::Button("FRC Standard (12.6V, 0.023 ohm)", ImVec2(btnW, 28.0f)))
+            {
+                state.ApplyBatteryPreset(false);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("FTC Standard (12.0V, 0.120 ohm)", ImVec2(btnW, 28.0f)))
+            {
+                state.ApplyBatteryPreset(true);
+            }
+            ImGui::TextWrapped("FTC batteries have ~5x higher internal resistance than FRC batteries, producing noticeably stronger voltage sag under load.");
+        }
+
+        if (ImGui::CollapsingHeader("Battery Bus Parameters", ImGuiTreeNodeFlags_DefaultOpen))
+        {
+            float ocv = static_cast<float>(el.openCircuitVoltageV);
+            if (SliderWithDirectInput("Open-Circuit Voltage (V)", &ocv, 9.0f, 14.5f, "%.2f", 120.0f, 65.0f))
+                el.openCircuitVoltageV = ocv;
+
+            float rInt = static_cast<float>(el.internalResistanceOhm);
+            if (SliderWithDirectInput("Internal Resistance (ohm)", &rInt, 0.005f, 0.300f, "%.4f", 120.0f, 65.0f))
+                el.internalResistanceOhm = std::max(0.001f, rInt);
+
+            float iQuiescent = static_cast<float>(el.quiescentCurrentA);
+            if (SliderWithDirectInput("Quiescent Current (A)", &iQuiescent, 0.0f, 10.0f, "%.2f", 120.0f, 65.0f))
+                el.quiescentCurrentA = std::max(0.0f, iQuiescent);
+        }
+
+        if (ImGui::CollapsingHeader("Brownout Thresholds", ImGuiTreeNodeFlags_DefaultOpen))
+        {
+            float bWarn = static_cast<float>(el.brownoutWarningV);
+            if (SliderWithDirectInput("Brownout Warning (V)", &bWarn, 4.0f, 12.0f, "%.2f", 120.0f, 65.0f))
+                el.brownoutWarningV = bWarn;
+
+            float bShut = static_cast<float>(el.brownoutShutoffV);
+            if (SliderWithDirectInput("Brownout Shutoff (V)", &bShut, 4.0f, 12.0f, "%.2f", 120.0f, 65.0f))
+                el.brownoutShutoffV = bShut;
+
+            float bRec = static_cast<float>(el.brownoutRecoveryV);
+            if (SliderWithDirectInput("Brownout Recovery (V)", &bRec, 4.0f, 12.0f, "%.2f", 120.0f, 65.0f))
+                el.brownoutRecoveryV = bRec;
+        }
+
+        if (ImGui::CollapsingHeader("Regulated Servo Power Rail", ImGuiTreeNodeFlags_DefaultOpen))
+        {
+            float railV = static_cast<float>(el.regulatedRailVoltageV);
+            if (SliderWithDirectInput("Servo Rail Voltage (V)", &railV, 3.3f, 8.4f, "%.2f", 120.0f, 65.0f))
+                el.regulatedRailVoltageV = railV;
+
+            float railI = static_cast<float>(el.regulatedRailCurrentLimitA);
+            if (SliderWithDirectInput("Servo Rail Limit (A)", &railI, 0.5f, 20.0f, "%.2f", 120.0f, 65.0f))
+                el.regulatedRailCurrentLimitA = railI;
+
+            float railEff = static_cast<float>(el.regulatedRailEfficiency);
+            if (SliderWithDirectInput("Servo Rail Efficiency", &railEff, 0.50f, 1.0f, "%.2f", 120.0f, 65.0f))
+                el.regulatedRailEfficiency = std::clamp(static_cast<double>(railEff), 0.1, 1.0);
+        }
     }
 }

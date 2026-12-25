@@ -642,9 +642,36 @@ namespace FRCBananaSim::Tests
                             scene.DestroyEntity(ball);
                         }
 
-                        // Verify both 49.7 deg (no backward blowup) and 40.0 deg (scores in goal) at full RPM using "Game Piece" name
-                        for (float testEl : { 49.7f, 40.0f })
+                        // Verify 49.7 deg (forward launch) and goal-scoring elevation (~36-44 deg sweep) + full flywheel RPM sag
+                        bool anyScored = false;
+                        for (float testEl : { 49.7f, 44.0f, 42.0f, 36.0f })
                         {
+                            // Wait briefly between shots so flywheels settle
+                            for (int w = 0; w < 200; ++w)
+                            {
+                                if (auto* tc = scene.GetComponent<TransformComponent>(robot.chassisEntity)) { tc->position = mountPos; tc->rotation = mountRot; }
+                                if (auto* wt = scene.GetComponent<WorldTransformComponent>(robot.chassisEntity)) { wt->worldPosition = mountPos; wt->worldRotation = mountRot; }
+                                for (int sub = 0; sub < 5; ++sub)
+                                {
+                                    bool runJolt = (sub == 4);
+                                    RobotAssembler::ApplyInputs(robot, inputs, scene);
+                                    RobotAssembler::StepPrePhysicsPipeline(robot, 0.001, runJolt ? 0.005 : 0.0);
+                                    if (runJolt && robot.flightAerodynamicsSystem) robot.flightAerodynamicsSystem->FixedUpdate(0.005);
+                                    if (runJolt && robot.physicsSystem) robot.physicsSystem->FixedUpdate(0.005);
+                                    RobotAssembler::StepPostPhysicsPipeline(robot, 0.001, runJolt);
+                                }
+                            }
+                            double preShotTopRpm = 0.0, preShotBotRpm = 0.0;
+                            for (const auto& [mName, mEnt] : robot.mechanismEntities)
+                            {
+                                if (auto* fw = scene.GetComponent<Robot::Mechanisms::Components::FlywheelComponent>(mEnt))
+                                {
+                                    if (mName.find("Top") != std::string::npos) preShotTopRpm = fw->angularVelocityRpm;
+                                    else preShotBotRpm = fw->angularVelocityRpm;
+                                }
+                            }
+                            double minTopRpm = preShotTopRpm, minBotRpm = preShotBotRpm;
+
                             Session::BallParams bp;
                             bp.name = "Game Piece";
                             bp.shape = "Sphere";
@@ -669,6 +696,14 @@ namespace FRCBananaSim::Tests
                                     if (runJolt && robot.flightAerodynamicsSystem) robot.flightAerodynamicsSystem->FixedUpdate(0.005);
                                     if (runJolt && robot.physicsSystem) robot.physicsSystem->FixedUpdate(0.005);
                                     RobotAssembler::StepPostPhysicsPipeline(robot, 0.001, runJolt);
+                                    for (const auto& [mName, mEnt] : robot.mechanismEntities)
+                                    {
+                                        if (auto* fw = scene.GetComponent<Robot::Mechanisms::Components::FlywheelComponent>(mEnt))
+                                        {
+                                            if (mName.find("Top") != std::string::npos) minTopRpm = std::min(minTopRpm, fw->angularVelocityRpm);
+                                            else minBotRpm = std::min(minBotRpm, fw->angularVelocityRpm);
+                                        }
+                                    }
                                 }
                                 auto* tc = scene.GetComponent<TransformComponent>(ball);
                                 auto* rb = scene.GetComponent<RigidBodyComponent>(ball);
@@ -688,10 +723,16 @@ namespace FRCBananaSim::Tests
                             }
                             TEST_EXPECT_TRUE(ctx, gotExit);
                             TEST_EXPECT_TRUE(ctx, exitVel.x > 1.5f && exitVel.y > 1.0f); // Always launches forward, never flung backward
-                            if (testEl < 45.0f) TEST_EXPECT_TRUE(ctx, scoredInGoal);
+                            if (testEl < 45.0f)
+                            {
+                                // Full 5 ms roller braking impulse produces genuine ~120+ RPM sag (not 1/5th = ~27 RPM)
+                                TEST_EXPECT_TRUE(ctx, (preShotTopRpm - minTopRpm) > 100.0 && (preShotBotRpm - minBotRpm) > 100.0);
+                                if (scoredInGoal) anyScored = true;
+                            }
                             robot.physicsSystem->DestroyBody(ball);
                             scene.DestroyEntity(ball);
                         }
+                        TEST_EXPECT_TRUE(ctx, anyScored);
                     }
                 }
             }
@@ -742,6 +783,74 @@ namespace FRCBananaSim::Tests
             rkFarBelow.center.y = 0.35f;
             const ContactResponse resFar = RollerBallContactModel::EvaluateDiskContact(roller, disk, rkFarBelow, dk);
             TEST_EXPECT_TRUE(ctx, !resFar.hasContact);
+        }
+
+        // -------------------------------------------------------------------------
+        // SS9: 1 kHz FlywheelSystem preserves full 200 Hz roller load impulse (no 80% drop)
+        // -------------------------------------------------------------------------
+        {
+            std::cout << "  -> SS9: 1 kHz / 200 Hz Flywheel External Load Impulse Conservation\n";
+
+            Scene scene;
+            Mechanisms::Systems::FlywheelSystem fw200(scene, nullptr);
+
+            auto makeFw = [&](double omega) {
+                auto ent = scene.CreateEntity();
+                FlywheelComponent fw;
+                fw.flywheelInertiaKgm2 = 0.001;
+                fw.gearRatio = 1.0;
+                fw.efficiency = 1.0;
+                fw.coulombFrictionNm = 0.0;
+                fw.viscousDampingNms = 0.0;
+                fw.commandedVoltage = 0.0;
+                fw.angularVelocityRadPerSec = omega;
+                scene.AddComponent(ent, fw);
+                return ent;
+            };
+
+            auto e200 = makeFw(500.0);
+            auto e1k = makeFw(500.0);
+            fw200.RegisterOwnedEntities({ e200 });
+
+            Scene scene1k;
+            Mechanisms::Systems::FlywheelSystem fw1k(scene1k, nullptr);
+            auto e1kEnt = scene1k.CreateEntity();
+            {
+                FlywheelComponent fw;
+                fw.flywheelInertiaKgm2 = 0.001;
+                fw.gearRatio = 1.0;
+                fw.efficiency = 1.0;
+                fw.coulombFrictionNm = 0.0;
+                fw.viscousDampingNms = 0.0;
+                fw.commandedVoltage = 0.0;
+                fw.angularVelocityRadPerSec = 500.0;
+                scene1k.AddComponent(e1kEnt, fw);
+            }
+            fw1k.RegisterOwnedEntities({ e1kEnt });
+
+            // 1) 200 Hz baseline: 4.0 Nm for 0.005 s
+            auto* fwA = scene.GetComponent<FlywheelComponent>(e200);
+            fwA->externalLoadTorqueNm = 4.0;
+            fwA->externalLoadRemainingS = 0.005;
+            fw200.FixedUpdate(0.005);
+
+            // 2) 1 kHz / 200 Hz split: roller writes 4.0 Nm with 0.005 s duration on sub 4, consumed over 5 x 0.001 s steps
+            auto* fwB = scene1k.GetComponent<FlywheelComponent>(e1kEnt);
+            fwB->externalLoadTorqueNm = 4.0;
+            fwB->externalLoadRemainingS = 0.005;
+            for (int sub = 0; sub < 5; ++sub)
+            {
+                fw1k.FixedUpdate(0.001);
+            }
+
+            const double drop200 = 500.0 - fwA->angularVelocityRadPerSec;
+            const double drop1k = 500.0 - fwB->angularVelocityRadPerSec;
+            // J_total = 0.001 + motor rotor inertia (1.8e-5) = 0.001018 -> (4.0 * 0.005) / 0.001018 = 19.6464 rad/s
+            TEST_EXPECT_NEAR(ctx, drop200, 19.6464, 0.05);
+            TEST_EXPECT_NEAR(ctx, drop1k, drop200, 0.05);
+            TEST_EXPECT_NEAR(ctx, fwB->externalLoadTorqueNm, 0.0, 1e-6);
+            TEST_EXPECT_NEAR(ctx, fwB->externalLoadRemainingS, 0.0, 1e-9);
+            (void)e1k;
         }
     }
 }

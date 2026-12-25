@@ -156,6 +156,12 @@ namespace FRCBananaSim::Tools::Configurator
         void AutoGenerateStarterSidecar(bool includeSwerve = true);
 
         /**
+         * @brief Populates sidecar.electrical from BatteryModel::FRCStandard() or BatteryModel::FTCStandard().
+         * @param isFtc True for FTC 12V NiMH battery (0.120 ohm), false for FRC 12V SLA battery (0.023 ohm).
+         */
+        void ApplyBatteryPreset(bool isFtc);
+
+        /**
          * @brief Runs live diagnostic validation across CAN topologies, PWM channels, orphan joints, and differentials.
          */
         void RunLinter();
@@ -236,7 +242,8 @@ namespace FRCBananaSim::Tools::Configurator
             MassReconciliation,
             Bumpers,
             Nets,
-            Cameras
+            Cameras,
+            Electrical
         };
         ActiveInspectorTab activeInspectorTab{ ActiveInspectorTab::CADSelection };
 

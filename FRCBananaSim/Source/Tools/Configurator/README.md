@@ -270,6 +270,7 @@ The right panel features a clean **three-line segmented navigation bar** giving 
 - **Line 1 (Kinematics & Actuation)**: `[ CAD Selection ]` `[ Swerve Drive ]` `[ Mechanisms ]`
 - **Line 2 (Linkages, Sensors & Vision)**: `[ Couplings ]` `[ Sensors ]` `[ Cameras & Vision ]`
 - **Line 3 (Covers & Calibrations)**: `[ Bumpers ]` `[ Nets ]` `[ Mass & Scale ]`
+- **Line 4 (Power)**: `[ Electrical / Battery ]`
 
 ### Unified Single-Control Numeric Sliders & Automatic Unit Conversion
 Every numeric parameter across all inspector panels uses a **single unified control widget** (no redundant side-by-side duplicate boxes):
@@ -565,6 +566,12 @@ Reconcile the difference between your theoretical CAD model weight and the real-
   - `Offset Z (Back [-] / Front [+]) (m)`
   - Updates center of mass and parallel-axis inertia without phantom collider shapes.
 - **Mode C (Individual Component Mass Overrides)**: Directly override the mass of specific individual links (e.g. fabricated parts differing from CAD). Individual overrides scale that link's rotational inertia proportionally ($I_{\text{new}} = I_{\text{cad}} \times (m_{\text{new}} / m_{\text{cad}})$) while leaving all other links governed by Mode A or raw CAD.
+
+### Electrical / Battery Panel
+Configure the robot's battery bus and regulated servo rail under `sidecar.electrical`:
+- **Battery Presets**: One-click buttons to switch between **`FRC Standard (12.6V, 0.023 ohm)`** and **`FTC Standard (12.0V, 0.120 ohm)`** (matching `BatteryModel::FRCStandard()` and `BatteryModel::FTCStandard()`).
+- **Battery Bus & Brownout**: Tune `openCircuitVoltage_V`, `internalResistance_Ohm`, `quiescentCurrent_A`, and Schmitt-trigger brownout thresholds (`brownoutWarning_V`, `brownoutShutoff_V`, `brownoutRecovery_V`).
+- **Regulated Servo Power Rail**: Configure `servoRailVoltage_V`, `servoRailCurrentLimit_A`, and `servoRailBuckEfficiency`.
 
 ### Nets & Flexible Covers Panel
 Model a fabric net or cover stretched over the robot (for example over the

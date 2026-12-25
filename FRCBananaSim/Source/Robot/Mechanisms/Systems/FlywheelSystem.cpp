@@ -187,7 +187,8 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
         cmd.statorCurrentLimit = flywheel.statorCurrentLimitA;
 
         const double initialOmega = flywheel.angularVelocityRadPerSec;
-        Model::FlywheelPlantModel::Step(params, st, cmd, 12.6, dt, flywheel.externalLoadTorqueNm);
+        Model::FlywheelPlantModel::Step(
+            params, st, cmd, std::max(12.6, std::abs(flywheel.commandedVoltage)), dt, flywheel.externalLoadTorqueNm);
 
         flywheel.reflectedRotorInertiaKgm2 =
             flywheel.motorModel.GetRotorInertia() * flywheel.motorCount * flywheel.gearRatio * flywheel.gearRatio;
@@ -314,8 +315,16 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
             }
         }
 
-        // 8. Latch telemetry snapshot and reset external load torque disturbance for next physics tick
+        // 8. Latch telemetry snapshot and consume external load duration across substeps
         flywheel.lastExternalLoadTorqueNm = flywheel.externalLoadTorqueNm;
-        flywheel.externalLoadTorqueNm = 0.0;
+        if (flywheel.externalLoadRemainingS > dt + 1e-9)
+        {
+            flywheel.externalLoadRemainingS -= dt;
+        }
+        else
+        {
+            flywheel.externalLoadRemainingS = 0.0;
+            flywheel.externalLoadTorqueNm = 0.0;
+        }
     }
 }

@@ -52,6 +52,7 @@ namespace FRCBananaSim::Interaction::Systems
         glm::dvec3 axisD{ 0.0, 0.0, 1.0 };
         double velMagMps = 0.0;
         double halfLengthM = 0.05;
+        double toFlywheelScale = 1.0;
         JPH::BodyID parentBodyID;
         JPH::BodyID reactionBodyID;
         FlywheelComponent* fw = nullptr;
@@ -748,13 +749,20 @@ namespace FRCBananaSim::Interaction::Systems
             ar.kin.axis = glm::normalize(lk.rot * localAxis);
             ar.axisD = glm::dvec3(ar.kin.axis);
             ar.halfLengthM = 0.5 * std::max(0.01, roller.lengthM);
+            ar.toFlywheelScale = roller.speedRatio * (roller.inverted ? -1.0 : 1.0);
             const double baseAngularVelocity = fw ? fw->angularVelocityRadPerSec : roller.angularVelocityRadPerSec;
-            ar.kin.angularVelocityRadS = baseAngularVelocity * roller.speedRatio * (roller.inverted ? -1.0 : 1.0);
+            ar.kin.angularVelocityRadS = baseAngularVelocity * ar.toFlywheelScale;
             ar.kin.linearVelocity = lk.linVel + glm::cross(lk.angVel, worldCenter - lk.comPos);
             ar.velMagMps = glm::length(glm::dvec3(ar.kin.linearVelocity));
             ar.parentBodyID = lk.bodyID;
             ar.reactionBodyID = lk.reactionBodyID;
             ar.fw = fw;
+            if (fw && fw->externalLoadRemainingS > 1e-9)
+            {
+                // Expire any previous 200 Hz roller load before accumulating this outer step's pieces
+                fw->externalLoadTorqueNm = 0.0;
+                fw->externalLoadRemainingS = 0.0;
+            }
 
             activeRollers.push_back(ar);
         };
@@ -1129,8 +1137,9 @@ namespace FRCBananaSim::Interaction::Systems
                     double effI = r.fw->totalRotationalInertiaKgm2 > 1e-6
                         ? r.fw->totalRotationalInertiaKgm2
                         : std::max(1e-4, r.fw->flywheelInertiaKgm2);
-                    pr.invInertia = 1.0 / effI;
-                    pr.motorTorqueApprox = r.fw->motorTorqueNm;
+                    const double ratioAbs = std::max(1e-4, std::abs(r.toFlywheelScale));
+                    pr.invInertia = 1.0 / std::max(1e-6, effI / (ratioAbs * ratioAbs));
+                    pr.motorTorqueApprox = r.fw->motorTorqueNm * r.toFlywheelScale;
                 }
                 paired.push_back(pr);
                 rollerHandled[pIdx * numRollers + rIdx] = 1;
@@ -1467,7 +1476,8 @@ namespace FRCBananaSim::Interaction::Systems
                 const auto& r = activeRollers[pr.rollerIdx];
                 if (r.fw)
                 {
-                    r.fw->externalLoadTorqueNm += pr.loadTorqueAccum;
+                    r.fw->externalLoadTorqueNm += pr.loadTorqueAccum * r.toFlywheelScale;
+                    r.fw->externalLoadRemainingS = std::max(r.fw->externalLoadRemainingS, dt);
                 }
                 const JPH::BodyID targetBodyID = r.reactionBodyID;
                 if (!targetBodyID.IsInvalid())
@@ -1566,8 +1576,9 @@ namespace FRCBananaSim::Interaction::Systems
                     const double effI = ar.fw->totalRotationalInertiaKgm2 > 1e-6
                         ? ar.fw->totalRotationalInertiaKgm2
                         : std::max(1e-4, ar.fw->flywheelInertiaKgm2);
-                    sr.invInertia = 1.0 / effI;
-                    sr.motorTorqueApprox = ar.fw->motorTorqueNm;
+                    const double ratioAbs = std::max(1e-4, std::abs(ar.toFlywheelScale));
+                    sr.invInertia = 1.0 / std::max(1e-6, effI / (ratioAbs * ratioAbs));
+                    sr.motorTorqueApprox = ar.fw->motorTorqueNm * ar.toFlywheelScale;
                 }
                 if (!np.isDisk)
                 {
@@ -1905,7 +1916,8 @@ namespace FRCBananaSim::Interaction::Systems
                     }
                     if (ar.fw)
                     {
-                        ar.fw->externalLoadTorqueNm += sr.loadTorqueSum / static_cast<double>(kSubSteps);
+                        ar.fw->externalLoadTorqueNm += (sr.loadTorqueSum / static_cast<double>(kSubSteps)) * ar.toFlywheelScale;
+                        ar.fw->externalLoadRemainingS = std::max(ar.fw->externalLoadRemainingS, dt);
                     }
                 }
 

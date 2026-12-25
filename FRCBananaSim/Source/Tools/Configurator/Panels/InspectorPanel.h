@@ -33,6 +33,7 @@ namespace FRCBananaSim::Tools::Configurator
 
     private:
         void RenderCADSelection(ConfiguratorState& state);
+        void RenderElectrical(ConfiguratorState& state);
 
         int lastRenderedTab{ 0 };
         std::unique_ptr<SwervePanel> swervePanel;

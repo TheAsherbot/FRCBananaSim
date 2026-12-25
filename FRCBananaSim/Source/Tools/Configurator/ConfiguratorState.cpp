@@ -4,6 +4,7 @@
  */
 
 #include "Tools/Configurator/ConfiguratorState.h"
+#include "Actuation/BatteryModel.h"
 #include "Robot/Schema/RobotSchemaLoader.h"
 #include "Robot/Schema/RobotSidecarSerializer.h"
 
@@ -1107,6 +1108,23 @@ namespace FRCBananaSim::Tools::Configurator
             : ("Auto-generated mechanism-only sidecar (no swerve) with " +
                std::to_string(sidecar.mechanisms.size()) + " mechanisms.");
 
+        RunLinter();
+    }
+
+    void ConfiguratorState::ApplyBatteryPreset(bool isFtc)
+    {
+        const Actuation::BatteryModel model = isFtc
+            ? Actuation::BatteryModel::FTCStandard()
+            : Actuation::BatteryModel::FRCStandard();
+        sidecar.electrical.openCircuitVoltageV = model.GetNominalVoltage();
+        sidecar.electrical.internalResistanceOhm = model.GetInternalResistance();
+        sidecar.electrical.quiescentCurrentA = model.GetQuiescentCurrent();
+        sidecar.electrical.brownoutWarningV = model.GetBrownoutWarningVoltage();
+        sidecar.electrical.brownoutShutoffV = model.GetBrownoutCutoffVoltage();
+        sidecar.electrical.brownoutRecoveryV = model.GetBrownoutRecoveryVoltage();
+        statusMessage = isFtc
+            ? "Applied FTC Standard battery preset (12.0V, 0.120 ohm)."
+            : "Applied FRC Standard battery preset (12.6V, 0.023 ohm).";
         RunLinter();
     }
 
