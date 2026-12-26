@@ -52,6 +52,7 @@ namespace FRCBananaSim::Robot::Mechanisms::Components
         double coulombFrictionNm = 0.02;        ///< Bearing Coulomb friction torque (N*m).
         double viscousDampingNms = 0.0001;      ///< Bearing viscous damping (N*m*s/rad).
         double externalLoadTorqueNm = 0.0;      ///< External disturbance torque (e.g. ball compression) in N*m.
+        double externalLoadRemainingS = 0.0;    ///< Remaining duration (s) to hold externalLoadTorqueNm across 1 kHz substeps when set by 200 Hz roller contact.
         double lastExternalLoadTorqueNm = 0.0;  ///< Snapshot of externalLoadTorqueNm applied during the most recent physics tick (N*m).
         double statorCurrentLimitA = 80.0;      ///< Stator current clamp threshold (A).
         double supplyCurrentLimitA = 40.0;      ///< Battery supply current clamp threshold (A).

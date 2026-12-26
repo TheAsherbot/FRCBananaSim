@@ -236,7 +236,16 @@ namespace FRCBananaSim::Robot
 
 
     /**
+     * @struct AssembleOptions
+     * @brief Optional behavioral overrides for specialized environments like MechanismBench.
+     */
+    struct AssembleOptions
+    {
+        bool pinRootKinematic = false; ///< Pin root/chassis link as BodyMotionType::Kinematic (zero gravity/recoil, active collisions)
+        bool disableSwerve = false;    ///< Skip SwerveDriveSystem creation even if 4 swerve modules exist
+    };
 
+    /**
      * @class RobotAssembler
 
      * @brief Programmatically constructs the complete robot entity hierarchy and 8-stage pipeline from Schema v1 data.
@@ -292,24 +301,16 @@ namespace FRCBananaSim::Robot
          */
 
         AssembledRobot Assemble(const Schema::RobotManifest& manifest,
-
             const Schema::RobotSidecar& sidecar,
-
             const Schema::MaterialLibrary& materials,
-
             const glm::vec3& worldSpawnPosition = glm::vec3(0.0f, 0.20f, 0.0f),
-
             const glm::quat& worldSpawnOrientation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f),
-
             const Calibration::CalibrationOverlay* calibration = nullptr,
-
             const Calibration::CalibrationSourceHashes* baseSourceHashes = nullptr,
-
             Physics::Systems::PhysicsSystem* externalPhysicsSystem = nullptr,
-
             uint32_t robotSlotIndex = 0,
-
-            Interaction::Systems::FlightAerodynamicsSystem* externalFlightAeroSystem = nullptr);
+            Interaction::Systems::FlightAerodynamicsSystem* externalFlightAeroSystem = nullptr,
+            const AssembleOptions& options = AssembleOptions{});
 
 
 

@@ -164,6 +164,11 @@ namespace FRCBananaSim::Physics::Systems
         void PushKinematicTransforms(double dt);
 
         /**
+         * @brief Enables LinearCast CCD for fast or roller-engaged dynamic game pieces before stepping Jolt.
+         */
+        void SyncGamePieceCcd();
+
+        /**
          * @brief Synchronizes dynamic Jolt body poses and velocities back into ECS components.
          */
         void PullSimulatedTransforms();

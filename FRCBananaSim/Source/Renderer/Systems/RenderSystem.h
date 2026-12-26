@@ -46,8 +46,8 @@ namespace FRCBananaSim::Renderer::Systems
             glm::vec3 linearVelocity{ 0.0f };
             glm::vec3 angularVelocity{ 0.0f };
         };
-        std::array<std::vector<PrimitiveInstance>, 5> opaqueBuckets_;
-        std::array<std::vector<PrimitiveInstance>, 5> translucentBuckets_;
+        std::array<std::vector<PrimitiveInstance>, 7> opaqueBuckets_;
+        std::array<std::vector<PrimitiveInstance>, 7> translucentBuckets_;
         std::vector<DrawEntry> opaqueGlbs_;
         std::vector<DrawEntry> translucentGlbs_;
         const std::vector<SceneTriangleBatch>* extraTriangles_ = nullptr;

@@ -380,15 +380,17 @@ namespace FRCBananaSim::Bridge
         isRunning = false;
         isConnected = false;
 
+        // Wait for RunServerLoop (50 ms select timeout) to exit before closing
+        // the listening socket so closesocket never races select() on Windows.
+        if (workerThread.joinable())
+        {
+            workerThread.join();
+        }
+
         if (listenSocket != ~0ULL)
         {
             closesocket(static_cast<SOCKET>(listenSocket));
             listenSocket = ~0ULL;
-        }
-
-        if (workerThread.joinable())
-        {
-            workerThread.join();
         }
 
         WSACleanup();

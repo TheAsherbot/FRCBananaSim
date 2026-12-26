@@ -1850,7 +1850,7 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
         ImGui::SameLine();
         ImGui::TextDisabled("%zu colliders",m.colliders.size());
         ImGui::Separator();
-        ImGui::TextColored({0.95f,0.85f,0.30f,1.0f},"Move All Colliders");
+        if(ImGui::CollapsingHeader("Move All Colliders###fbMoveAll")){
         ImGui::Checkbox("Also move zones/spawns/stations/grids",
                         &moveIncludeRest);
         ImGui::SetNextItemWidth(90.0f);
@@ -1874,8 +1874,8 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
                 {moveDelta[0],moveDelta[1],moveDelta[2]},moveIncludeRest);
         ImGui::TextDisabled("Moves colliders only. Visual offset (left "
                             "panel) moves only the GLB visuals.");
-        ImGui::Separator();
-        ImGui::TextColored({0.95f,0.85f,0.30f,1.0f},"Rotate All Colliders 90 deg");
+        }
+        if(ImGui::CollapsingHeader("Rotate All Colliders 90 deg###fbRotateAll")){
         ImGui::Checkbox("Also rotate zones/spawns/stations",&rotateIncludeRest);
         // Field axes are NWU: X=length Blue->Red, Y=width
         // South->North, Z=up. Labels name the motion + axis so
@@ -1909,8 +1909,8 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
         // pick a cutter (cylinder/box/sphere/...), Apply
         // replaces the base with hull pieces around the
         // cutout - a ramp with a real hole in the middle.
-        ImGui::TextColored({0.95f,0.85f,0.30f,1.0f},
-                           "Boolean Cut (subtract)");
+        }
+        if(ImGui::CollapsingHeader("Boolean Cut (subtract)###fbBooleanCut")){
         int& boolCutter=ui.boolCutter;
         int& boolSegments=ui.boolSegments;
         bool& boolKeepHidden=ui.boolKeepHidden;
@@ -2042,10 +2042,9 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
             "delete as one), hole is real physics. More "
             "segments = rounder hole, more sub-parts. "
             "Ctrl+Z undoes the whole cut.");
-        ImGui::Separator();
+        }
         // Merge old grouped pieces + Hull Simplifier.
-        ImGui::TextColored({0.95f,0.85f,0.30f,1.0f},
-                           "Compound + Hull Simplifier");
+        if(ImGui::CollapsingHeader("Compound + Hull Simplifier###fbCompoundHull")){
         static std::string mergeStatus;
         ImGui::BeginDisabled(!hasSel||
             m.colliders[ui.selection.index].group.empty());
@@ -2145,6 +2144,7 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
             }
             if(!simpStatus.empty())
                 ImGui::TextWrapped("%s",simpStatus.c_str());
+        }
         }
         ImGui::Separator();
         ExpandCollapseButtons(ui.forceColliders);
@@ -2657,8 +2657,7 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
         // spawn event releases one at the position with
         // the caller's velocity (default zero).
         ImGui::Separator();
-        ImGui::TextColored({0.95f,0.85f,0.30f,1.0f},
-                           "Piece Spawners");
+        if(ImGui::CollapsingHeader("Piece Spawners###fbPieceSpawners")){
         ImGui::TextWrapped("Fire the add event to stock "
             "one piece (up to capacity), fire the spawn "
             "event to release one here. Velocity is set by "
@@ -2726,6 +2725,7 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
                 ui.selection={}; ImGui::PopID(); break; }
             }
             ImGui::PopID(); }
+        }
         ImGui::Separator();
         for(size_t i=0;i<m.pieceTypes.size();++i){ auto&t=m.pieceTypes[i];
             ImGui::PushID(1000+(int)i);
@@ -3059,7 +3059,8 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
         // (across the width centerline). Selected mirrors the
         // selected collider plus its whole group; All mirrors
         // every collider on one side to the other.
-        ImGui::TextColored({0.95f,0.85f,0.30f,1.0f},"Mirror Planes");
+        if(ImGui::CollapsingHeader("Mirror Planes###fbMirrorPlanes",
+                                   ImGuiTreeNodeFlags_DefaultOpen)){
         static bool mirrorReplace=true;
         static bool mirrorIncludeRest=false;
         ImGui::Checkbox("Replace existing counterpart",&mirrorReplace);
@@ -3094,9 +3095,8 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
         }
         // Create a plane by definition. Face modes use the
         // faces clicked in Measure Faces mode.
-        ImGui::Separator();
-        ImGui::TextColored({0.95f,0.85f,0.30f,1.0f},
-                           "Create Plane");
+        }
+        if(ImGui::CollapsingHeader("Create Plane###fbCreatePlane")){
         static int planeMode=0;
         const char* planeModes[7]={
             "Offset from face 1","Between faces 1-2",
@@ -3249,9 +3249,8 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
             "Names/alliance/event tokens swap when the copy lands "
             "on the other field half. Group pieces mirror "
             "together. One undo step per item.");
-        ImGui::Separator();
-        ImGui::Separator();
-        ImGui::TextColored({0.95f,0.85f,0.30f,1.0f},"AprilTags");
+        }
+        if(ImGui::CollapsingHeader("AprilTags###fbAprilTags")){
         ImGui::Text("%zu tags loaded",state.aprilTags.size());
         static double tagDx=0,tagDy=0,tagDz=0,tagYaw=0;
         LabeledInputDouble("Move all X Blue->Red (m)",&tagDx);
@@ -3267,6 +3266,7 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
         ImGui::TextWrapped("Moves every tag together. Saved to "
             "apriltags.json when you Save the pack (previous file "
             "backed up first).");
+        }
         ImGui::EndTabItem();
     }
     ImGui::EndTabBar();

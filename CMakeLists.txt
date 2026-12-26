@@ -76,6 +76,7 @@ set(PLANT_SOURCES
     FRCBananaSim/Source/Robot/Drivetrain/Model/SwerveChassisSolver.cpp
     FRCBananaSim/Source/Robot/Drivetrain/Model/SwerveDrivetrainModel.cpp
     FRCBananaSim/Source/Robot/Mechanisms/Model/MechanismPlantModels.cpp
+    FRCBananaSim/Source/Robot/MechanismIsolation.cpp
     FRCBananaSim/Source/Robot/DeviceSlotMap.cpp
     FRCBananaSim/Source/Robot/Schema/MaterialLibrary.cpp
     FRCBananaSim/Source/Robot/Schema/RobotManifest.cpp
@@ -378,6 +379,31 @@ target_link_libraries(Playground PRIVATE
     ws2_32
 )
 
+# Target: Standalone MechanismBench Executable (Isolated Mechanism & Game Element Sandbox)
+set(MECHANISM_BENCH_SOURCES
+    FRCBananaSim/Source/Tools/MechanismBench/BenchPreset.cpp
+    FRCBananaSim/Source/Tools/MechanismBench/MechanismControlPanel.cpp
+    FRCBananaSim/Source/Tools/MechanismBench/GamePieceSpawnerPanel.cpp
+    FRCBananaSim/Source/Tools/MechanismBench/BenchTelemetryPanel.cpp
+    FRCBananaSim/Source/Tools/MechanismBench/MechanismBenchApp.cpp
+    FRCBananaSim/Source/Tools/MechanismBench/MechanismBenchMain.cpp
+)
+
+add_executable(MechanismBench
+    ${ENGINE_SOURCES}
+    ${MECHANISM_BENCH_SOURCES}
+)
+
+target_include_directories(MechanismBench PRIVATE ${ENGINE_EXTERNAL_INCLUDES} ${IMPLOT_INCLUDE_DIR} ${NTCORE_INCLUDES})
+
+target_link_libraries(MechanismBench PRIVATE
+    FRCBananaRender
+    FRCBananaRuntime
+    FRCBananaNT4
+    FRCBananaPlant
+    ws2_32
+)
+
 # Target: HALSim extension shim loaded into robot-code process.
 # Resolves WPILib HAL symbols at runtime; no WPILib link dependency.
 add_library(halsim_bananasim SHARED
@@ -624,6 +650,9 @@ set(TEST_SOURCES
     Tests/Robot/CameraSchemaAndLinterTests.cpp
     Tests/Vision/LimelightBackendAndNT4Tests.cpp
     Tests/Vision/Block11PixelVisionTests.cpp
+    Tests/Robot/MechanismIsolationTest.cpp
+    Tests/Interaction/ConfigurablePieceSpawnerTest.cpp
+    FRCBananaSim/Source/Tools/MechanismBench/BenchPreset.cpp
 )
 
 add_executable(FRCBananaSim_Tests ${TEST_SOURCES})
@@ -643,6 +672,7 @@ target_link_libraries(FRCBananaSim_Tests PRIVATE
 bananasim_copy_onnx_dll(FRCBananaEngine)
 bananasim_copy_onnx_dll(FRCBananaSim)
 bananasim_copy_onnx_dll(Playground)
+bananasim_copy_onnx_dll(MechanismBench)
 bananasim_copy_onnx_dll(FRCBananaSimHeadless)
 bananasim_copy_onnx_dll(CalibrationConfigurator)
 bananasim_copy_onnx_dll(MatchRecorder)
@@ -724,6 +754,9 @@ add_test(NAME Block10CameraTest COMMAND FRCBananaSim_Tests --block10-camera)
 add_test(NAME CameraSchemaAndLinterTest COMMAND FRCBananaSim_Tests --camera-schema-linter)
 add_test(NAME LimelightBackendAndNT4Test COMMAND FRCBananaSim_Tests --limelight-backend-nt4)
 add_test(NAME Block11PixelVisionTest COMMAND FRCBananaSim_Tests --block11-pixel-vision)
+add_test(NAME MechanismIsolationTest COMMAND FRCBananaSim_Tests --mechanism-isolation)
+add_test(NAME ConfigurablePieceSpawnerTest COMMAND FRCBananaSim_Tests --piece-spawner)
+add_test(NAME MechanismBenchSmokeTest COMMAND MechanismBench --smoke-test)
 add_test(NAME AllTests COMMAND FRCBananaSim_Tests)
 # Tests use fixed ports/shared-memory names and repo-relative fixtures.
 # Run them from the source tree and never in parallel with each other.

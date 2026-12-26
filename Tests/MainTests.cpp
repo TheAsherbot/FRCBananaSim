@@ -75,6 +75,8 @@
 #include "Robot/CameraSchemaAndLinterTests.h"
 #include "Vision/LimelightBackendAndNT4Tests.h"
 #include "Vision/Block11PixelVisionTests.h"
+#include "Robot/MechanismIsolationTest.h"
+#include "Interaction/ConfigurablePieceSpawnerTest.h"
 
 #include <iostream>
 #include <string>
@@ -145,6 +147,8 @@ using FRCBananaSim::Tests::RunLimelightBackendAndNT4Tests;
 using FRCBananaSim::Tests::RunBlock11PixelVisionTests;
 using FRCBananaSim::Tests::RunFleetCoordinatorTest;
 using FRCBananaSim::Tests::RunFleetBenchmarkTest;
+using FRCBananaSim::Tests::RunMechanismIsolationTest;
+using FRCBananaSim::Tests::RunConfigurablePieceSpawnerTest;
 
 int main(int argc, char* argv[])
 {
@@ -519,6 +523,16 @@ int main(int argc, char* argv[])
             runAll = false;
             RunBlock11PixelVisionTests(ctx);
         }
+        else if (arg == "--mechanism-isolation")
+        {
+            runAll = false;
+            RunMechanismIsolationTest(ctx);
+        }
+        else if (arg == "--piece-spawner")
+        {
+            runAll = false;
+            RunConfigurablePieceSpawnerTest(ctx);
+        }
         else
         {
             std::cerr << "Unknown test flag: " << arg << "\n";
@@ -588,6 +602,8 @@ int main(int argc, char* argv[])
         RunCameraSchemaAndLinterTests(ctx);
         RunLimelightBackendAndNT4Tests(ctx);
         RunBlock11PixelVisionTests(ctx);
+        RunMechanismIsolationTest(ctx);
+        RunConfigurablePieceSpawnerTest(ctx);
     }
 
     std::cout << "======================================\n";

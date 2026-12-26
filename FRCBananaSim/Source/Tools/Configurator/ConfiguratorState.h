@@ -150,15 +150,16 @@ namespace FRCBananaSim::Tools::Configurator
         bool SetCameraParentLinkPreserveWorld(Robot::Schema::RobotCameraConfig& cam, const std::string& newParentLink);
 
         /**
-         * @brief One-click bootstrap feature: inspects manifest.json to auto-seed a complete starter sidecar.
-         *
-         * Generates:
-         * 1. 4-module Swerve Drivetrain configuration from CAD module instances.
-         * 2. 1-DOF Arm/Wrist mechanisms for revolute joints.
-         * 3. 1-DOF Elevator mechanisms for prismatic joints.
-         * 4. IMU sensor bound to root chassis link.
+         * @brief One-click bootstrap feature: inspects manifest.json to auto-seed a starter sidecar.
+         * @param includeSwerve True to seed a 4-module swerve drivetrain + IMU + bumpers; false for Mechanism-Only mode.
          */
-        void AutoGenerateStarterSidecar();
+        void AutoGenerateStarterSidecar(bool includeSwerve = true);
+
+        /**
+         * @brief Populates sidecar.electrical from BatteryModel::FRCStandard() or BatteryModel::FTCStandard().
+         * @param isFtc True for FTC 12V NiMH battery (0.120 ohm), false for FRC 12V SLA battery (0.023 ohm).
+         */
+        void ApplyBatteryPreset(bool isFtc);
 
         /**
          * @brief Runs live diagnostic validation across CAN topologies, PWM channels, orphan joints, and differentials.
@@ -216,6 +217,10 @@ namespace FRCBananaSim::Tools::Configurator
         Robot::Schema::RobotManifest manifest;
         Robot::Schema::RobotSidecar sidecar;
         Robot::Schema::MaterialLibrary materials;
+        // Swerve modules stashed when the user turns swerve off in the
+        // configurator, so turning it back on in the same session restores
+        // their module setup instead of reseeding defaults. Not saved.
+        std::vector<Robot::Schema::SwerveModuleConfig> stashedSwerveModules;
 
         // Status flags
         bool isCadLoaded{ false };
@@ -237,7 +242,8 @@ namespace FRCBananaSim::Tools::Configurator
             MassReconciliation,
             Bumpers,
             Nets,
-            Cameras
+            Cameras,
+            Electrical
         };
         ActiveInspectorTab activeInspectorTab{ ActiveInspectorTab::CADSelection };
 

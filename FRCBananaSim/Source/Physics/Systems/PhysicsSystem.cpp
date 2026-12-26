@@ -514,6 +514,9 @@ namespace FRCBananaSim::Physics::Systems
             PushKinematicTransforms(dt);
         }
 
+        // 2b. Enable speed-gated LinearCast CCD on fast or roller-engaged game pieces
+        SyncGamePieceCcd();
+
         // 3. Step the physical world
         {
             Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.joltStepNs);
@@ -903,6 +906,7 @@ namespace FRCBananaSim::Physics::Systems
             }
 
             rigidBody->bodyID = body->GetID();
+            rigidBody->appliedUseCCD = rigidBody->useCCD;
             auto* piece = scene.GetComponent<Interaction::Components::GamePieceComponent>(entity);
             if (piece)
             {
@@ -1039,6 +1043,50 @@ namespace FRCBananaSim::Physics::Systems
             else
             {
                 bodyInterface.SetPositionAndRotation(rigidBody->bodyID, joltPos, joltRot, JPH::EActivation::Activate);
+            }
+        }
+    }
+
+    void PhysicsSystem::SyncGamePieceCcd()
+    {
+        JPH::PhysicsSystem& joltPs = joltContext.GetPhysicsSystem();
+        const uint32_t numActive = joltPs.GetNumActiveBodies(JPH::EBodyType::RigidBody);
+        if (numActive == 0) return;
+
+        const JPH::BodyLockInterface& lockInterface = joltPs.GetBodyLockInterfaceNoLock();
+        JPH::BodyInterface& bodyInterface = joltPs.GetBodyInterfaceNoLock();
+        const JPH::BodyID* activeIds = joltPs.GetActiveBodiesUnsafe(JPH::EBodyType::RigidBody);
+
+        // Hysteresis thresholds: turn on LinearCast above 2.0 m/s (or during active roller contact),
+        // and turn off below 1.5 m/s so resting/slow pieces stay cheap.
+        constexpr float kEnableSpeedSq = 4.0f;
+        constexpr float kDisableSpeedSq = 2.25f;
+
+        for (uint32_t i = 0; i < numActive; ++i)
+        {
+            const JPH::Body* body = lockInterface.TryGetBody(activeIds[i]);
+            if (!body || !body->IsDynamic()) continue;
+            const uint64_t ud = body->GetUserData();
+            if (ud == 0) continue;
+            const Core::ECS::Core::Entity entity = static_cast<Core::ECS::Core::Entity>(ud - 1ULL);
+            if (!scene.IsEntityValid(entity) || !IsManagedEntity(entity)) continue;
+
+            const auto* gp = scene.GetComponent<Interaction::Components::GamePieceComponent>(entity);
+            if (!gp || gp->customSolverManaged) continue;
+            auto* rb = scene.GetComponent<RigidBodyComponent>(entity);
+            if (!rb || !rb->isCreated || rb->motionType != BodyMotionType::Dynamic) continue;
+
+            const JPH::Vec3 v = body->GetLinearVelocity();
+            const float speedSq = v.LengthSq();
+            const bool wantCcd = gp->hasAnalyticChannelState
+                || (rb->appliedUseCCD ? (speedSq >= kDisableSpeedSq) : (speedSq >= kEnableSpeedSq));
+            rb->useCCD = wantCcd;
+            if (rb->appliedUseCCD != wantCcd)
+            {
+                bodyInterface.SetMotionQuality(
+                    rb->bodyID,
+                    wantCcd ? JPH::EMotionQuality::LinearCast : JPH::EMotionQuality::Discrete);
+                rb->appliedUseCCD = wantCcd;
             }
         }
     }

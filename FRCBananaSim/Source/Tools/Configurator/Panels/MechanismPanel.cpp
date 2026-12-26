@@ -219,6 +219,11 @@ namespace FRCBananaSim::Tools::Configurator
                 s1.link = mech.parentLink;
                 s1.targetJoint = mech.targetJoint;
                 s1.axisLocal = mech.spinAxis;
+                if (const auto* jPtr = state.manifest.FindJoint(mech.targetJoint);
+                    jPtr && glm::length(jPtr->axis) > 1e-4)
+                {
+                    s1.axisLocal = glm::normalize(jPtr->axis);
+                }
                 s1.mountOffsetM = mech.mountOffsetM;
                 // Creation defaults, immediately editable below; not a
                 // runtime fallback.
@@ -482,6 +487,11 @@ namespace FRCBananaSim::Tools::Configurator
                     newShaft.link = mech.parentLink;
                     newShaft.targetJoint = mech.targetJoint;
                     newShaft.axisLocal = mech.spinAxis;
+                    if (const auto* jPtr = state.manifest.FindJoint(mech.targetJoint);
+                        jPtr && glm::length(jPtr->axis) > 1e-4)
+                    {
+                        newShaft.axisLocal = glm::normalize(jPtr->axis);
+                    }
                     newShaft.radiusM = mech.rollerRadiusM > 0.001 ? mech.rollerRadiusM : 0.0508;
                     newShaft.lengthM = mech.rollerLengthM > 0.001 ? mech.rollerLengthM : 0.3000;
                     newShaft.surface = "silicone_green";

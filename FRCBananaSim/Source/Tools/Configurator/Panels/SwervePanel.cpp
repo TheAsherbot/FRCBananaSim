@@ -161,6 +161,42 @@ namespace FRCBananaSim::Tools::Configurator
 
         auto& swerve = state.sidecar.swerve;
 
+        // Mechanism-only assemblies (bench shooter/intake tests) have no
+        // drivetrain: turning swerve off clears the module list, which is
+        // what the sim reads as "no swerve". Modules are stashed so turning
+        // it back on in this session restores the previous setup.
+        bool swerveEnabled = !swerve.modules.empty();
+        if (ImGui::Checkbox("Swerve Drive Enabled", &swerveEnabled))
+        {
+            if (!swerveEnabled)
+            {
+                state.stashedSwerveModules = swerve.modules;
+                swerve.modules.clear();
+            }
+            else if (!state.stashedSwerveModules.empty())
+            {
+                swerve.modules = state.stashedSwerveModules;
+                state.stashedSwerveModules.clear();
+            }
+            else
+            {
+                constexpr double halfExt = 0.28;
+                swerve.modules = {
+                    Robot::Schema::SwerveModuleConfig{ "FrontLeft",  glm::dvec3( halfExt,  halfExt, 0.0), 1, 2, 21, "rio" },
+                    Robot::Schema::SwerveModuleConfig{ "FrontRight", glm::dvec3( halfExt, -halfExt, 0.0), 3, 4, 22, "rio" },
+                    Robot::Schema::SwerveModuleConfig{ "BackLeft",   glm::dvec3(-halfExt,  halfExt, 0.0), 5, 6, 23, "rio" },
+                    Robot::Schema::SwerveModuleConfig{ "BackRight",  glm::dvec3(-halfExt, -halfExt, 0.0), 7, 8, 24, "rio" }
+                };
+            }
+            state.sidecarVersion++;
+            state.RunLinter();
+        }
+        if (swerve.modules.empty())
+        {
+            ImGui::TextWrapped("Swerve is off. This sidecar is mechanism-only, which is what you want for MechanismBench tests.");
+            return;
+        }
+
         // Auto-detect matching COTS swerve preset whenever a sidecar is loaded or reloaded
         if (lastSidecarVersion != state.sidecarVersion || lastSidecarPath != state.sidecarPath)
         {
@@ -831,10 +867,25 @@ namespace FRCBananaSim::Tools::Configurator
         {
             // Never invent modules during render: opening this panel must
             // not mutate the sidecar. Creation is an explicit action.
-            if (swerve.modules.size() != 4)
+            if (swerve.modules.empty())
+            {
+                ImGui::TextColored(ImVec4(0.35f, 0.85f, 1.0f, 1.0f),
+                    "Mechanism-Only Mode (0 swerve modules — valid for MechanismBench).");
+                if (ImGui::Button("Create 4 Default Modules (enable full-robot Swerve)"))
+                {
+                    swerve.modules.clear();
+                    swerve.modules.push_back({ "FrontLeft",  { -0.28, 0.0,  0.28 }, 1, 2, 21, "rio", 0, 1 });
+                    swerve.modules.push_back({ "FrontRight", {  0.28, 0.0,  0.28 }, 3, 4, 22, "rio", 2, 3 });
+                    swerve.modules.push_back({ "BackLeft",   { -0.28, 0.0, -0.28 }, 5, 6, 23, "rio", 4, 5 });
+                    swerve.modules.push_back({ "BackRight",  {  0.28, 0.0, -0.28 }, 7, 8, 24, "rio", 6, 7 });
+                    state.sidecarVersion++;
+                    state.RunLinter();
+                }
+            }
+            else if (swerve.modules.size() != 4)
             {
                 ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.2f, 1.0f),
-                    "Sidecar defines %zu swerve module(s); exactly 4 are required. "
+                    "Sidecar defines %zu swerve module(s); 0 (Mechanism-Only) or 4 are required. "
                     "Nothing was changed.", swerve.modules.size());
                 if (ImGui::Button("Create 4 Default Modules (replaces current list)"))
                 {
@@ -843,6 +894,22 @@ namespace FRCBananaSim::Tools::Configurator
                     swerve.modules.push_back({ "FrontRight", {  0.28, 0.0,  0.28 }, 3, 4, 22, "rio", 2, 3 });
                     swerve.modules.push_back({ "BackLeft",   { -0.28, 0.0, -0.28 }, 5, 6, 23, "rio", 4, 5 });
                     swerve.modules.push_back({ "BackRight",  {  0.28, 0.0, -0.28 }, 7, 8, 24, "rio", 6, 7 });
+                    state.sidecarVersion++;
+                    state.RunLinter();
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Clear Swerve Modules (Mechanism-Only)"))
+                {
+                    swerve.modules.clear();
+                    state.sidecarVersion++;
+                    state.RunLinter();
+                }
+            }
+            else
+            {
+                if (ImGui::Button("Clear Swerve Modules (Switch to Mechanism-Only Mode)"))
+                {
+                    swerve.modules.clear();
                     state.sidecarVersion++;
                     state.RunLinter();
                 }

@@ -8,7 +8,9 @@ telemetry_logs/
 build-linux/
 x64/
 CMakeFiles/
-FRCBananaSim/Resources/Robots/
+# Working robots stay local; curated sample robots are tracked on purpose.
+FRCBananaSim/Resources/Robots/*
+!FRCBananaSim/Resources/Robots/Examples/
 CMakeCache.txt
 GEMINI.md
 
@@ -56,3 +58,5 @@ FRCBananaSim/Resources/Config/configurator_settings.json
 External/onnxruntime/lib/*.pdb
 # Fleet per-machine profile (Block 8C-4)
 FRCBananaSim/Saved/
+FRCBananaSim/Resources/Fields/REBUILT Block_Field/visual.glb
+FRCBananaSim/Resources/Fields/Field/visual.glb
