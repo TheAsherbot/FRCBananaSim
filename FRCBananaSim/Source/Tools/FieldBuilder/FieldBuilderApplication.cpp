@@ -3054,6 +3054,9 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
     }
     if(ImGui::BeginTabItem("Mirror Planes")){
         ImGui::Separator();
+        static bool mirrorReplace=true;
+        static bool mirrorIncludeRest=false;
+        static bool mirrorInPlace=false;
         // Mirror red<->blue (180 deg about field center, the
         // rotational symmetry real fields have) and left<->right
         // (across the width centerline). Selected mirrors the
@@ -3061,10 +3064,7 @@ static void RenderEditors(FieldBuilderState& state,Preview3D& preview,EditorUiSt
         // every collider on one side to the other.
         if(ImGui::CollapsingHeader("Mirror Planes###fbMirrorPlanes",
                                    ImGuiTreeNodeFlags_DefaultOpen)){
-        static bool mirrorReplace=true;
-        static bool mirrorIncludeRest=false;
         ImGui::Checkbox("Replace existing counterpart",&mirrorReplace);
-        static bool mirrorInPlace=false;
         ImGui::Checkbox("Mirror in place (no copy)",&mirrorInPlace);
         ImGui::Checkbox("Mirror All also zones/spawns/grids/spawners",
                         &mirrorIncludeRest);
