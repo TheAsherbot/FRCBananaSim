@@ -580,6 +580,30 @@ target_link_libraries(MatchRecorder PRIVATE
 )
 
 # Target: BananaGame (Game branch playable showcase; CMake-only, not in VS project)
+# Single-exe game assets (Windows): embed baked robot + field packs as
+# RCDATA resources at build time so BananaGame.exe works standalone when copied.
+set(GAME_ASSET_RC "")
+if (WIN32)
+    find_package(Python3 COMPONENTS Interpreter REQUIRED)
+    set(GAME_ASSET_DIR ${CMAKE_CURRENT_BINARY_DIR}/game_assets)
+    file(GLOB_RECURSE GAME_ASSET_DEPS CONFIGURE_DEPENDS
+        ${CMAKE_CURRENT_SOURCE_DIR}/FRCBananaSim/Resources/Robots/*
+        ${CMAKE_CURRENT_SOURCE_DIR}/FRCBananaSim/Resources/Fields/*
+        ${CMAKE_CURRENT_SOURCE_DIR}/FRCBananaSim/Resources/Config/*
+        ${CMAKE_CURRENT_SOURCE_DIR}/FRCBananaSim/Resources/banana_sim.cfg)
+    add_custom_command(
+        OUTPUT ${GAME_ASSET_DIR}/banana_game_assets.rc
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/Tools/embed_game_assets.py
+            --repo-root ${CMAKE_CURRENT_SOURCE_DIR}
+            --out-dir ${GAME_ASSET_DIR}
+        DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/Tools/embed_game_assets.py
+                ${GAME_ASSET_DEPS}
+        COMMENT "Embedding BananaGame assets into the exe"
+        VERBATIM)
+    set(GAME_ASSET_RC ${GAME_ASSET_DIR}/banana_game_assets.rc)
+endif()
+
 add_executable(BananaGame
     FRCBananaSim/Source/Core/Engine.cpp
     FRCBananaSim/Source/Game/GameMain.cpp
@@ -594,6 +618,7 @@ add_executable(BananaGame
     FRCBananaSim/Source/Game/RobotLogic/TurretModule.cpp
     FRCBananaSim/Source/Game/RobotLogic/AutoAim.cpp
     FRCBananaSim/Source/Game/AnalyticalLimelight.cpp
+    ${GAME_ASSET_RC}
 )
 target_compile_definitions(BananaGame PRIVATE NO_PROTOBUF)
 target_include_directories(BananaGame PRIVATE ${ENGINE_EXTERNAL_INCLUDES} ${IMPLOT_INCLUDE_DIR} ${NTCORE_INCLUDES})

@@ -1,5 +1,7 @@
 #include "Game/GameApp.h"
 #include "Game/AnalyticalLimelight.h"
+#include "Game/AssetDiscovery.h"
+#include "Game/EmbeddedAssets.h"
 #include "Game/FieldPackSelect.h"
 #include "Game/GameCameras.h"
 #include "Game/GameInput.h"
@@ -282,7 +284,13 @@ namespace FRCBananaSim::Game
                 if (!consumedValue) argStrings.push_back(arg);
             }
             for (auto& s : argStrings) argPtrs.push_back(s.data());
-            std::filesystem::current_path(exeDir, ec);
+            // Prefer folder Resources next to the exe or in the repo;
+            // fall back to RCDATA-embedded assets for standalone .exe copies.
+            auto resourcesDir = FindGameResourcesDir({ exeDir, launchDir });
+            if (resourcesDir.empty())
+                resourcesDir = ExtractEmbeddedResources();
+            std::filesystem::current_path(
+                resourcesDir.empty() ? exeDir : resourcesDir.parent_path(), ec);
         }
         const int gameArgc = static_cast<int>(argPtrs.size());
         char** gameArgv = argPtrs.data();

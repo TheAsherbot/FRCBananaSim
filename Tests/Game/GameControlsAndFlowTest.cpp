@@ -4,6 +4,7 @@
 #include "Field/FieldLoader.h"
 #include "Field/FieldSchema.h"
 #include "Game/AnalyticalLimelight.h"
+#include "Game/AssetDiscovery.h"
 #include "Game/GameInput.h"
 #include "Game/GameSettings.h"
 #include "Game/MatchFlow.h"
@@ -757,6 +758,11 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_NEAR(ctx, cam.yawDegrees, 37.5, 1e-4);
             TEST_EXPECT_NEAR(ctx, cam.pitchDegrees, -22.0, 1e-4);
             TEST_EXPECT_NEAR(ctx, cam.orbitDistance, 4.2, 1e-4);
+
+            // AssetDiscovery finds the repo Resources folder and rejects unrelated dirs
+            const auto foundRes = FindGameResourcesDir({ std::filesystem::current_path() });
+            TEST_EXPECT_TRUE(ctx, !foundRes.empty() && IsGameResourcesDir(foundRes));
+            TEST_EXPECT_TRUE(ctx, FindGameResourcesDir({ std::filesystem::path("C:/nonexistent_banana_dir") }).empty());
         }
         }
     }
