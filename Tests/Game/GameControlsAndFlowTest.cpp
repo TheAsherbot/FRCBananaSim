@@ -189,10 +189,10 @@ namespace FRCBananaSim::Tests
                 TEST_EXPECT_NEAR(ctx, t.postAutoGraceS, 5.0, 1e-6);
                 TEST_EXPECT_NEAR(ctx, MatchFlow::TotalDurationS(t), 155.0, 1e-6);
 
-                // Auto (0..20s): driver locked out
+                // Auto (0..20s): driver CAN drive in Auto
                 TEST_EXPECT_TRUE(ctx, MatchFlow::IsAutonomous(t, 10.0));
                 TEST_EXPECT_FALSE(ctx, MatchFlow::IsAutoGrace(t, 10.0));
-                TEST_EXPECT_FALSE(ctx, MatchFlow::DriverControlAllowed(t, 10.0));
+                TEST_EXPECT_TRUE(ctx, MatchFlow::DriverControlAllowed(t, 10.0));
 
                 // 5s AutoGrace (20..25s): driver MUST NOT drive
                 TEST_EXPECT_FALSE(ctx, MatchFlow::IsAutonomous(t, 22.5));

@@ -190,7 +190,7 @@ int main()
             mc.Scoring().BlueScore(), mc.Scoring().RedScore());
     };
 
-    // Auto: driver locked out, both hubs active, no hub flash at end of Auto.
+    // Auto: driver allowed, both hubs active, no hub flash at end of Auto.
     {
         auto hud = hudAt();
         Check("hud_auto_phase", hud.phase == "Auto", hud.phase);
@@ -198,8 +198,8 @@ int main()
               Game::FormatClock(hud.gameRemainingS));
         Check("hud_auto_shift_timer", Game::FormatClock(hud.shiftRemainingS) == "0:20",
               Game::FormatClock(hud.shiftRemainingS));
-        Check("auto_driver_locked",
-              !Game::MatchFlow::DriverControlAllowed(timing, mc.MatchElapsedS()));
+        Check("auto_driver_allowed",
+              Game::MatchFlow::DriverControlAllowed(timing, mc.MatchElapsedS()));
         Check("auto_blue_hub_scores", dropIntoBlueHub(mc.MatchElapsedS()) == 1);
         Check("auto_blue_score_1", mc.Scoring().BlueScore() == 1);
         Check("auto_blue_light_lit",

@@ -854,7 +854,7 @@ namespace FRCBananaSim::Game
             GameActions effective = actions;
             if (!driverAllowed)
             {
-                // Auto, 5s AutoGrace, and 3s post-match settle: kill robot controls.
+                // 5s AutoGrace and 3s post-match settle: kill robot controls.
                 drive.Reset();
                 effective.driveForward = 0.0;
                 effective.driveLeft = 0.0;
