@@ -18,15 +18,30 @@ namespace FRCBananaSim::Game::RobotLogic
             static constexpr Control::ClosedLoopGains kHoodGains{
                 24.0, 0.0, 1.2, 0.0, 0.0, 0.0, 0.0 };
             CommandJointPosition(hood, target, kHoodGains, inputs);
-            if (std::abs(target - m_lastHoodTargetRad) > 1e-4)
-                m_hoodStillTimeS = 0.0;
+            if (hood.isServo)
+            {
+                if (!m_simHoodInitialized)
+                {
+                    m_simHoodInitialized = true;
+                    m_simHoodJointRad = ClampToLimits(hood, 0.0);
+                }
+                const double settleS = std::max(0.05, config.hoodServoSettleS_Estimate);
+                const double slewRate = 0.15 / settleS; // 0.15 rad step settles in hoodServoSettleS_Estimate
+                const double maxDelta = std::max(0.0, dtS) * slewRate;
+                const double diff = target - m_simHoodJointRad;
+                if (std::abs(diff) <= maxDelta) m_simHoodJointRad = target;
+                else m_simHoodJointRad += std::copysign(maxDelta, diff);
+                m_status.targetHoodJointRad = target;
+                m_status.actualHoodJointRad = m_simHoodJointRad;
+                m_status.hoodSettled = std::abs(target - m_simHoodJointRad) <= config.hoodAtTargetTolRad;
+            }
             else
-                m_hoodStillTimeS += dtS;
-            m_lastHoodTargetRad = target;
-            m_status.hoodSettled = hood.isServo
-                ? (m_hoodStillTimeS >= config.hoodServoSettleS_Estimate)
-                : (std::abs(JointAngleRad(hood, outputs) - target) <=
-                   config.hoodAtTargetTolRad);
+            {
+                const double act = JointAngleRad(hood, outputs);
+                m_status.targetHoodJointRad = target;
+                m_status.actualHoodJointRad = act;
+                m_status.hoodSettled = std::abs(act - target) <= config.hoodAtTargetTolRad;
+            }
         }
         else
         {
@@ -49,10 +64,10 @@ namespace FRCBananaSim::Game::RobotLogic
 
         if (flywheel.present && cmd.spinUp && targetJointRadPerSec != 0.0)
         {
-            // Velocity gains (V per rotor RPS): kV from a Kraken-class
-            // free speed ~110 rotor RPS at 12 V. Estimate.
+            // Velocity gains (V per rotor RPS) with kI=0 to avoid current-limited spinup windup
+            // overshoot; kV=0.092 matches Kraken X44 Ke while strong kP keeps X60 within band.
             static constexpr Control::ClosedLoopGains kFlywheelGains{
-                0.10, 0.0, 0.0, 0.10, 0.11, 0.0, 0.0 };
+                0.50, 0.0, 0.0, 0.12, 0.092, 0.0, 0.0 };
             CommandJointVelocity(flywheel, targetJointRadPerSec,
                                  kFlywheelGains, inputs);
         }

@@ -52,12 +52,21 @@ namespace FRCBananaSim::Game::RobotLogic
             bool feeding = false;
             double targetFlywheelJointRadPerSec = 0.0;
             double actualFlywheelJointRadPerSec = 0.0;
+            double targetHoodJointRad = 0.0;
+            double actualHoodJointRad = 0.0;
         };
 
         Config config;
         MechanismBinding flywheel;
         MechanismBinding hood;                  // servo or motor arm
         std::vector<MechanismBinding> feedRollers;
+
+        void Reset()
+        {
+            m_simHoodInitialized = false;
+            m_simHoodJointRad = 0.0;
+            m_status = Status{};
+        }
 
         void Apply(const Command& cmd, double dtS,
                    const Control::SimOutputs& outputs,
@@ -66,7 +75,7 @@ namespace FRCBananaSim::Game::RobotLogic
 
     private:
         Status m_status;
-        double m_lastHoodTargetRad = 1e9;
-        double m_hoodStillTimeS = 0.0;
+        bool m_simHoodInitialized = false;
+        double m_simHoodJointRad = 0.0;
     };
 }

@@ -99,6 +99,8 @@ namespace FRCBananaSim::Core
         timeBeginPeriod(1);
 #endif
 
+        auto lastUpdateTime = std::chrono::high_resolution_clock::now();
+
         while (isRunning)
         {
             const bool externallyPaced = framePacingCallback ? framePacingCallback() : false;
@@ -144,10 +146,14 @@ namespace FRCBananaSim::Core
                 {
                     SIM_PROFILE_SCOPE("Update");
                     auto updateStart = std::chrono::high_resolution_clock::now();
+                    const double updateDt = std::clamp(
+                        std::chrono::duration<double>(updateStart - lastUpdateTime).count(),
+                        0.0, 0.1);
+                    lastUpdateTime = updateStart;
 
                     if (updateCallback)
                     {
-                        updateCallback(deltaTime);
+                        updateCallback(updateDt);
                     }
 
                     auto updateEnd = std::chrono::high_resolution_clock::now();

@@ -604,37 +604,70 @@ namespace FRCBananaSim::Game
             if (piece.massKg > 0.01) autoAim.config.ballMassKg = piece.massKg;
         }
 
-        // Analytical Limelight: sidecar camera (prefer limelight-main),
-        // AprilTags from the field pack. No rendering, no NT.
-        AnalyticalLimelight limelight;
+        // Analytical Limelights: use all enabled sidecar cameras (preferring
+        // limelight-main on ties), with AprilTags from the field pack.
+        struct NamedLimelight
+        {
+            std::string name;
+            AnalyticalLimelight model;
+        };
+        std::vector<NamedLimelight> limelights;
+        size_t loadedTagCount = 0;
         std::string cameraStatus = "no camera in sidecar (default mount estimate)";
         {
-            const Robot::Schema::RobotCameraConfig* chosen = nullptr;
+            std::vector<const Robot::Schema::RobotCameraConfig*> chosenCams;
             for (const auto& cam : slot->loadedSidecar.cameras)
             {
-                if (!cam.enabled) continue;
-                if (cam.name == "limelight-main") { chosen = &cam; break; }
-                if (!chosen && cam.cameraKind == "limelight_hw") chosen = &cam;
-                if (!chosen) chosen = &cam;
+                if (cam.enabled && cam.name == "limelight-main")
+                    chosenCams.push_back(&cam);
             }
-            if (chosen)
+            for (const auto& cam : slot->loadedSidecar.cameras)
             {
-                auto& c = limelight.config;
-                c.mountOffsetRobotM = { chosen->mountOffsetM.x,
-                                        chosen->mountOffsetM.y,
-                                        chosen->mountOffsetM.z };
-                const glm::dvec3 fwd = glm::normalize(chosen->mountRotationQuat) *
+                if (!cam.enabled || cam.name == "limelight-main") continue;
+                if (cam.cameraKind == "limelight_hw")
+                    chosenCams.push_back(&cam);
+            }
+            for (const auto& cam : slot->loadedSidecar.cameras)
+            {
+                if (!cam.enabled || cam.name == "limelight-main" || cam.cameraKind == "limelight_hw") continue;
+                chosenCams.push_back(&cam);
+            }
+
+            auto configureCamera = [](AnalyticalLimelight& ll, const Robot::Schema::RobotCameraConfig& chosen)
+            {
+                auto& c = ll.config;
+                c.mountOffsetRobotM = { chosen.mountOffsetM.x,
+                                        chosen.mountOffsetM.y,
+                                        chosen.mountOffsetM.z };
+                const glm::dvec3 fwd = glm::normalize(chosen.mountRotationQuat) *
                                        glm::dvec3(1.0, 0.0, 0.0);
                 c.mountYawRad = std::atan2(fwd.y, fwd.x);
                 c.mountPitchRad = std::asin(std::clamp(fwd.z, -1.0, 1.0));
-                c.horizontalFovDeg = chosen->intrinsics.horizontalFovDeg;
-                c.verticalFovDeg = chosen->intrinsics.verticalFovDeg;
-                c.frameRateHz = chosen->targetFps > 1.0 ? chosen->targetFps : 90.0;
+                c.horizontalFovDeg = chosen.intrinsics.horizontalFovDeg;
+                c.verticalFovDeg = chosen.intrinsics.verticalFovDeg;
+                c.frameRateHz = chosen.targetFps > 1.0 ? chosen.targetFps : 90.0;
                 // Latency from sidecar optics config (not measured).
-                c.latencyS = (chosen->optics.extraPipelineDelayMs +
-                              chosen->optics.exposureTimeMs) / 1000.0;
-                c.latencyJitterS = chosen->optics.latencyJitterMs / 1000.0;
-                cameraStatus = chosen->name;
+                c.latencyS = (chosen.optics.extraPipelineDelayMs +
+                              chosen.optics.exposureTimeMs) / 1000.0;
+                c.latencyJitterS = chosen.optics.latencyJitterMs / 1000.0;
+            };
+
+            if (chosenCams.empty())
+            {
+                limelights.push_back(NamedLimelight{ "default", AnalyticalLimelight{} });
+            }
+            else
+            {
+                cameraStatus.clear();
+                for (const auto* chosen : chosenCams)
+                {
+                    NamedLimelight entry;
+                    entry.name = chosen->name;
+                    configureCamera(entry.model, *chosen);
+                    limelights.push_back(std::move(entry));
+                    if (!cameraStatus.empty()) cameraStatus += ", ";
+                    cameraStatus += chosen->name;
+                }
             }
             if (!fieldPackDir.empty())
             {
@@ -645,11 +678,15 @@ namespace FRCBananaSim::Game
                 if (Field::LoadAprilTagLayout(fieldPackDir / layoutName,
                                               layout, tagErr))
                 {
-                    for (const auto& tag : layout.tags)
+                    loadedTagCount = layout.tags.size();
+                    for (auto& ll : limelights)
                     {
-                        limelight.tags.push_back(AnalyticalTag{
-                            tag.id, { tag.pos.x, tag.pos.y, tag.pos.z },
-                            tag.yawDeg });
+                        for (const auto& tag : layout.tags)
+                        {
+                            ll.model.tags.push_back(AnalyticalTag{
+                                tag.id, { tag.pos.x, tag.pos.y, tag.pos.z },
+                                tag.yawDeg });
+                        }
                     }
                 }
             }
@@ -811,6 +848,11 @@ namespace FRCBananaSim::Game
         AnalyticalLimelight::Estimate estimate;
         RobotLogic::AutoAim::Solution solution;
         double holdTurretAzimuthRad = 0.0;
+        bool hasVisionFix = false;
+        RobotLogic::Vec3 lastVisionPosNwu{};
+        double lastVisionYawRad = 0.0;
+        double lastVisionGyroYawRad = 0.0;
+        double lastVisionSimTimeS = 0.0;
 
         auto resetMatch = [&]()
         {
@@ -833,8 +875,14 @@ namespace FRCBananaSim::Game
             }
             drive.Reset();
             intake.Reset();
+            shooter.Reset();
             spawnerFeed.Reset();
-            limelight.Reset();
+            for (auto& ll : limelights) ll.model.Reset();
+            hasVisionFix = false;
+            lastVisionPosNwu = RobotLogic::Vec3{};
+            lastVisionYawRad = 0.0;
+            lastVisionGyroYawRad = 0.0;
+            lastVisionSimTimeS = 0.0;
             estimate = AnalyticalLimelight::Estimate{};
             solution = RobotLogic::AutoAim::Solution{};
             holdTurretAzimuthRad = 0.0;
@@ -931,9 +979,40 @@ namespace FRCBananaSim::Game
                 chassisWorld.linearVelocity.z,
                 chassisWorld.linearVelocity.x,
                 chassisWorld.linearVelocity.y };
-            estimate = limelight.Update(simTimeS,
-                RobotLogic::Vec3{ robotPosNwu.x, robotPosNwu.y, 0.0 },
-                slot->outputs.gyroYaw);
+            AnalyticalLimelight::Estimate bestEst;
+            for (auto& ll : limelights)
+            {
+                const auto camEst = ll.model.Update(simTimeS,
+                    RobotLogic::Vec3{ robotPosNwu.x, robotPosNwu.y, 0.0 },
+                    slot->outputs.gyroYaw);
+                if (camEst.valid && (!bestEst.valid || camEst.visibleTagCount > bestEst.visibleTagCount))
+                {
+                    bestEst = camEst;
+                }
+            }
+            if (bestEst.valid)
+            {
+                estimate = bestEst;
+                hasVisionFix = true;
+                lastVisionPosNwu = bestEst.botposeNwu;
+                lastVisionYawRad = bestEst.botposeYawRad;
+                lastVisionGyroYawRad = slot->outputs.gyroYaw;
+                lastVisionSimTimeS = simTimeS;
+            }
+            else if (hasVisionFix && (simTimeS - lastVisionSimTimeS) <= 1.0)
+            {
+                // Brief odometry/gyro continuity when turning between AprilTag views.
+                lastVisionPosNwu.x += chassisVelNwu.x * dt;
+                lastVisionPosNwu.y += chassisVelNwu.y * dt;
+                estimate = bestEst;
+                estimate.valid = true;
+                estimate.botposeNwu = lastVisionPosNwu;
+                estimate.botposeYawRad = lastVisionYawRad + (slot->outputs.gyroYaw - lastVisionGyroYawRad);
+            }
+            else
+            {
+                estimate = bestEst;
+            }
 
             if (simTimeS >= nextSolveS)
             {
@@ -1324,7 +1403,7 @@ namespace FRCBananaSim::Game
                 std::snprintf(buf, sizeof(buf),
                     "Limelight (analytical): %s, %d tags",
                     cameraStatus.c_str(),
-                    static_cast<int>(limelight.tags.size()));
+                    static_cast<int>(loadedTagCount));
                 lines.emplace_back(buf);
                 std::snprintf(buf, sizeof(buf),
                     "%s drive (C to toggle)%s | camera: %s (1-5/V)",
@@ -1541,6 +1620,25 @@ namespace FRCBananaSim::Game
             std::chrono::steady_clock::now() - wallStart).count();
         if (cliProfileFrames)
         {
+            const auto chassisDbg = Robot::LinkFrame::GetWorld(scene, slot->robot.chassisEntity, &world.GetJoltContext());
+            const glm::dvec3 chassisNwu = Field::FieldCoords::EngineToWpiNwu(glm::dvec3(chassisDbg.position), fieldLengthM, fieldWidthM);
+            std::printf("[GameStateProf] startPose=(%.2f,%.2f,%.1fdeg) posNwu=(%.2f,%.2f) velNwu=(%.2f,%.2f) gyroYaw=%.3f camIdx=%d fieldRefYaw=%.3f fc=%d | "
+                "hasHub=%d hub=(%.2f,%.2f,%.2f) tags=%zu cam='%s' estValid=%d visTags=%d | "
+                "solValid=%d inRange=%d reason='%s' | "
+                "mech: turret=%d onTgt=%d fly=%d atSpd=%d hood=%d isSvo=%d hoodStl=%d hoodTgt=%.3f hoodAct=%.3f feed=%zu feeding=%d | "
+                "actualFlyVel=%.2f tgtFlyVel=%.2f\n",
+                startPose.xM, startPose.yM, startPose.headingDeg,
+                chassisNwu.x, chassisNwu.y, chassisDbg.linearVelocity.z, chassisDbg.linearVelocity.x,
+                slot->outputs.gyroYaw, settings.cameraIndex, drive.fieldReferenceYawRad, drive.fieldCentric ? 1 : 0,
+                hasHub ? 1 : 0, hubTarget.x, hubTarget.y, hubTarget.z,
+                loadedTagCount, cameraStatus.c_str(), estimate.valid ? 1 : 0, estimate.visibleTagCount,
+                solution.valid ? 1 : 0, solution.turretInRange ? 1 : 0, solution.reason.c_str(),
+                turret.turret.present ? 1 : 0, turret.GetStatus().onTarget ? 1 : 0,
+                shooter.flywheel.present ? 1 : 0, shooter.GetStatus().flywheelAtSpeed ? 1 : 0,
+                shooter.hood.present ? 1 : 0, shooter.hood.isServo ? 1 : 0, shooter.GetStatus().hoodSettled ? 1 : 0,
+                shooter.GetStatus().targetHoodJointRad, shooter.GetStatus().actualHoodJointRad,
+                shooter.feedRollers.size(), shooter.GetStatus().feeding ? 1 : 0,
+                shooter.GetStatus().actualFlywheelJointRadPerSec, shooter.GetStatus().targetFlywheelJointRadPerSec);
             std::printf("[GameFixedProf] autoAimCalls=%llu autoAimMs=%.2f (avg=%.3f ms) worldStepMs=%.2f\n",
                 static_cast<unsigned long long>(profAutoAimCalls),
                 profAutoAimMs,

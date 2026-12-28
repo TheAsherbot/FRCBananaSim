@@ -1,17 +1,30 @@
 #include "Game/GameControlsAndFlowTest.h"
 
+#include "Core/SimulationWorld.h"
+#include "Field/FieldLoader.h"
 #include "Field/FieldSchema.h"
+#include "Game/AnalyticalLimelight.h"
 #include "Game/GameInput.h"
 #include "Game/GameSettings.h"
 #include "Game/MatchFlow.h"
 #include "Game/RobotLogic/AutoAim.h"
+#include "Game/RobotLogic/DriveModule.h"
 #include "Game/RobotLogic/IntakeModule.h"
+#include "Game/RobotLogic/ShooterModule.h"
+#include "Game/RobotLogic/TurretModule.h"
+#include "Physics/Components/JointComponent.h"
+#include "Playground/RobotSession.h"
 #include "Renderer/Input.h"
+#include "Robot/LinkFrame.h"
+#include "Robot/Mechanisms/Components/ArmComponent.h"
+#include "Robot/Mechanisms/Components/FlywheelComponent.h"
 #include "VR/VrTypes.h"
 
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
 
+#include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <filesystem>
 #include <iostream>
@@ -319,6 +332,226 @@ namespace FRCBananaSim::Tests
                 TEST_EXPECT_TRUE(ctx, aim.IntegrateToPlane(shooter, gv, rv, hub.z, crossPos, crossVel, flightS));
                 const double miss = std::hypot(crossPos.x - hub.x, crossPos.y - hub.y);
                 TEST_EXPECT_TRUE(ctx, miss < 0.02);
+            }
+        }
+
+        // 6. End-to-end SimulationWorld: field-centric driving while rotated + Limelight/AutoAim + Shooter feeding
+        {
+            std::string rootDir = "FRCBananaSim/Resources";
+            if (!std::filesystem::exists(rootDir)) rootDir = "../FRCBananaSim/Resources";
+            const std::filesystem::path robotDir = std::filesystem::path(rootDir) / "Robots" / "Robot Comp 2";
+            const std::filesystem::path fieldDir = std::filesystem::path(rootDir) / "Fields" / "REBUILT Block_Field";
+            if (std::filesystem::exists(robotDir / "manifest.json") &&
+                std::filesystem::exists(fieldDir / "field.json"))
+            {
+                Core::SimulationWorld world;
+                TEST_EXPECT_TRUE(ctx, world.Initialize(true));
+
+                Core::RobotSlotConfig slotCfg;
+                slotCfg.enabled = true;
+                slotCfg.allianceStation = Control::AllianceStation::Blue2;
+                slotCfg.paths.manifestPath = (robotDir / "manifest.json").string();
+                slotCfg.paths.sidecarPath = (robotDir / "sidecar.json").string();
+                slotCfg.hasExplicitStartPose = false;
+                slotCfg.enableTransports = false;
+                std::string slotErr, fieldErr;
+                TEST_EXPECT_TRUE(ctx, world.ConfigureRobotSlot(0, slotCfg, slotErr));
+                TEST_EXPECT_TRUE(ctx, world.LoadFieldFromFile((fieldDir / "field.json").string(), fieldErr));
+
+                auto* slot = world.GetSlot(0);
+                TEST_EXPECT_TRUE(ctx, slot != nullptr);
+                if (slot)
+                {
+                    auto& scene = world.GetScene();
+                    const auto& fm = world.GetFieldManifest();
+                    const double fl = fm.fieldLengthM > 0.0 ? fm.fieldLengthM : 16.54;
+                    const double fw = fm.fieldWidthM > 0.0 ? fm.fieldWidthM : 8.21;
+
+                    auto lowerStr = [](std::string s) {
+                        std::transform(s.begin(), s.end(), s.begin(),
+                            [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+                        return s;
+                    };
+
+                    RobotLogic::DriveModule drive;
+                    drive.fieldCentric = true;
+                    drive.fieldReferenceYawRad = 0.0;
+                    RobotLogic::IntakeModule intake;
+                    RobotLogic::ShooterModule shooter;
+                    RobotLogic::TurretModule turret;
+                    RobotLogic::AutoAim autoAim;
+
+                    for (const auto& cfg : slot->loadedSidecar.mechanisms)
+                    {
+                        RobotLogic::MechanismBinding b;
+                        b.name = cfg.name;
+                        b.gearRatio = cfg.gearRatio > 0.0 ? cfg.gearRatio : 1.0;
+                        b.rollerRadiusM = cfg.rollerRadiusM;
+                        for (const auto& r : slot->loadedSidecar.rollers)
+                            if (r.mechanism == cfg.name) b.rollerRadiusM = std::max(b.rollerRadiusM, r.radiusM);
+                        auto meIt = slot->robot.mechanismEntities.find(cfg.name);
+                        if (meIt == slot->robot.mechanismEntities.end()) continue;
+                        using namespace Robot::Mechanisms::Components;
+                        if (auto* arm = scene.GetComponent<ArmComponent>(meIt->second))
+                        {
+                            b.present = true;
+                            b.gearRatio = arm->gearRatio > 0.0 ? arm->gearRatio : b.gearRatio;
+                            b.isServo = arm->actuatorType == ActuatorType::Servo || cfg.actuatorType == "servo";
+                            b.pwmChannel = arm->pwmChannel;
+                            b.motorSlot = arm->GetPrimaryMotorSlot();
+                            if (arm->jointEntity != Core::ECS::Core::invalidEntity)
+                            {
+                                if (auto* jc = scene.GetComponent<Physics::Components::JointComponent>(arm->jointEntity))
+                                {
+                                    b.hasLimits = jc->hasLimits;
+                                    b.minJointRad = jc->minLimit;
+                                    b.maxJointRad = jc->maxLimit;
+                                }
+                            }
+                        }
+                        else if (auto* fwc = scene.GetComponent<FlywheelComponent>(meIt->second))
+                        {
+                            b.present = true;
+                            b.gearRatio = fwc->gearRatio > 0.0 ? fwc->gearRatio : b.gearRatio;
+                            b.motorSlot = fwc->GetPrimaryMotorSlot();
+                            if (b.rollerRadiusM <= 0.0) b.rollerRadiusM = fwc->rollerRadiusM;
+                        }
+                        if (!b.present) continue;
+                        const std::string role = lowerStr(cfg.role);
+                        const std::string lName = lowerStr(cfg.name);
+                        if (role == "turret" && !turret.turret.present) turret.turret = b;
+                        else if (lName.find("hood") != std::string::npos && !shooter.hood.present) shooter.hood = b;
+                        else if (role == "flywheel" && !shooter.flywheel.present) shooter.flywheel = b;
+                        else if (role == "intake")
+                        {
+                            if (lName.find("funnel") != std::string::npos || lName.find("basket") != std::string::npos)
+                                shooter.feedRollers.push_back(b);
+                            else
+                                intake.rollers.push_back(b);
+                        }
+                    }
+                    if (shooter.hood.present && shooter.hood.hasLimits)
+                    {
+                        autoAim.config.hoodMinJointRad = shooter.hood.minJointRad;
+                        autoAim.config.hoodMaxJointRad = shooter.hood.maxJointRad;
+                    }
+                    autoAim.config.hasTurret = turret.turret.present;
+                    autoAim.config.turretMinAzimuthRad = turret.MinAzimuthRad();
+                    autoAim.config.turretMaxAzimuthRad = turret.MaxAzimuthRad();
+
+                    RobotLogic::Vec3 hub{ 5.0, 3.84, 1.0 };
+                    for (const auto& z : fm.scoringZones)
+                    {
+                        if (z.alliance == "Blue" && z.type == "PieceEntersZone")
+                        {
+                            hub = { z.centerM.x, z.centerM.y, z.centerM.z };
+                            break;
+                        }
+                    }
+
+                    AnalyticalLimelight limelight;
+                    Field::AprilTagLayout tags;
+                    std::string tagErr;
+                    if (Field::LoadAprilTagLayout(fieldDir / "apriltags.json", tags, tagErr))
+                    {
+                        for (const auto& tg : tags.tags)
+                            limelight.tags.push_back(AnalyticalTag{ tg.id, { tg.pos.x, tg.pos.y, tg.pos.z }, tg.yawDeg });
+                    }
+                    for (const auto& cam : slot->loadedSidecar.cameras)
+                    {
+                        if (cam.name == "limelight-main")
+                        {
+                            limelight.config.mountOffsetRobotM = { cam.mountOffsetM.x, cam.mountOffsetM.y, cam.mountOffsetM.z };
+                            const glm::dvec3 fwd = glm::normalize(cam.mountRotationQuat) * glm::dvec3(1.0, 0.0, 0.0);
+                            limelight.config.mountYawRad = std::atan2(fwd.y, fwd.x);
+                            limelight.config.mountPitchRad = std::asin(std::clamp(fwd.z, -1.0, 1.0));
+                            limelight.config.horizontalFovDeg = cam.intrinsics.horizontalFovDeg;
+                            limelight.config.verticalFovDeg = cam.intrinsics.verticalFovDeg;
+                            break;
+                        }
+                    }
+
+                    world.TeleportRobot(0, glm::dvec3(2.8, 3.84, 0.002), 0.0, true);
+                    double simT = 0.0;
+                    double nextSolve = 0.0;
+                    RobotLogic::AutoAim::Solution sol;
+                    AnalyticalLimelight::Estimate est;
+                    double holdAz = 0.0;
+
+                    auto stepBot = [&](const GameActions& act, double dt) {
+                        simT += dt;
+                        Control::SimInputs inp{};
+                        inp.robotEnabled = true;
+                        inp.dsAttached = true;
+                        inp.allianceStation = Control::AllianceStation::Blue2;
+                        if (slot->robot.dispatcher) slot->robot.dispatcher->SeedInputLimits(inp);
+                        drive.Apply(act, slot->outputs.gyroYaw, slot->loadedSidecar, slot->outputs, inp, dt);
+                        const auto cw = Robot::LinkFrame::GetWorld(scene, slot->robot.chassisEntity, &world.GetJoltContext());
+                        const glm::dvec3 posNwu = Field::FieldCoords::EngineToWpiNwu(glm::dvec3(cw.position), fl, fw);
+                        est = limelight.Update(simT, { posNwu.x, posNwu.y, 0.0 }, slot->outputs.gyroYaw);
+                        if (simT >= nextSolve)
+                        {
+                            nextSolve = simT + 0.04;
+                            RobotLogic::AutoAim::Input ai;
+                            ai.robotPosNwu = est.botposeNwu;
+                            ai.robotYawRad = est.botposeYawRad;
+                            ai.chassisVelNwu = { cw.linearVelocity.z, cw.linearVelocity.x, cw.linearVelocity.y };
+                            ai.targetNwu = hub;
+                            ai.hasBotpose = est.valid;
+                            sol = autoAim.Solve(ai);
+                            if (sol.valid) holdAz = sol.turretAzimuthRad;
+                        }
+                        intake.Apply(act.intake && !act.shoot, act.liftIntake && !act.shoot, slot->outputs, inp);
+                        turret.Apply(holdAz, slot->outputs, inp);
+                        RobotLogic::ShooterModule::Command sc;
+                        sc.spinUp = act.shoot;
+                        sc.feedRequested = act.shoot;
+                        sc.turretOnTarget = sol.valid && sol.turretInRange && turret.GetStatus().onTarget;
+                        sc.targetExitSpeedMps = sol.valid ? sol.exitSpeedMps : 8.0;
+                        sc.targetHoodJointRad = sol.valid ? sol.hoodJointRad : 0.1;
+                        shooter.Apply(sc, dt, slot->outputs, inp);
+                        world.SetSlotDirectInputs(0, inp);
+                        world.Step(dt);
+                    };
+
+                    // Spin CCW + drive forward briefly -> gyroYaw must change, then field-centric forward still moves +X
+                    GameActions spinAct;
+                    spinAct.rotate = 0.8;
+                    for (int k = 0; k < 120; ++k) stepBot(spinAct, 0.005); // 0.6s
+                    TEST_EXPECT_TRUE(ctx, slot->outputs.gyroYaw > 0.25);
+
+                    const auto cwBeforeDrive = Robot::LinkFrame::GetWorld(scene, slot->robot.chassisEntity, &world.GetJoltContext());
+                    const glm::dvec3 nwuBeforeDrive = Field::FieldCoords::EngineToWpiNwu(glm::dvec3(cwBeforeDrive.position), fl, fw);
+                    GameActions fwdAct;
+                    fwdAct.driveForward = 0.8;
+                    for (int k = 0; k < 120; ++k) stepBot(fwdAct, 0.005); // 0.6s field-centric +X
+                    const auto cwAfterDrive = Robot::LinkFrame::GetWorld(scene, slot->robot.chassisEntity, &world.GetJoltContext());
+                    const glm::dvec3 nwuAfterDrive = Field::FieldCoords::EngineToWpiNwu(glm::dvec3(cwAfterDrive.position), fl, fw);
+                    TEST_EXPECT_TRUE(ctx, (nwuAfterDrive.x - nwuBeforeDrive.x) > 0.3);
+
+                    // Reposition at Blue2 start pose (where limelight-main sees tags) and hold shoot:
+                    // AutoAim + Turret + Shooter must aim and feed!
+                    world.TeleportRobot(0, glm::dvec3(3.30, 4.01, 0.002), 0.0, true);
+                    limelight.Reset();
+                    shooter.Reset();
+                    drive.Reset();
+                    GameActions shootAct;
+                    shootAct.shoot = true;
+                    bool fedAtLeastOnce = false;
+                    for (int k = 0; k < 300; ++k) // 1.5s
+                    {
+                        stepBot(shootAct, 0.005);
+                        if (shooter.GetStatus().feeding) fedAtLeastOnce = true;
+                    }
+                    TEST_EXPECT_TRUE(ctx, est.valid);
+                    TEST_EXPECT_TRUE(ctx, sol.valid);
+                    TEST_EXPECT_TRUE(ctx, sol.turretInRange);
+                    TEST_EXPECT_TRUE(ctx, turret.GetStatus().onTarget);
+                    TEST_EXPECT_TRUE(ctx, shooter.GetStatus().flywheelAtSpeed);
+                    TEST_EXPECT_TRUE(ctx, shooter.GetStatus().hoodSettled);
+                    TEST_EXPECT_TRUE(ctx, fedAtLeastOnce);
+                }
+                world.Shutdown();
             }
         }
     }
