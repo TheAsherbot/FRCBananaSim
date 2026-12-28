@@ -309,7 +309,11 @@ namespace FRCBananaSim::VR
                 sb.interactionProfile = pathOf("/interaction_profiles/oculus/touch_controller");
                 sb.suggestedBindings = bindings.data();
                 sb.countSuggestedBindings = static_cast<uint32_t>(bindings.size());
-                xrSuggestInteractionProfileBindings(instance, &sb);
+                XrResult sr = xrSuggestInteractionProfileBindings(instance, &sb);
+                if (XR_FAILED(sr))
+                {
+                    SIM_LOG_WARN("VR: " << XrErrorString(sr, "xrSuggestInteractionProfileBindings (oculus/touch_controller)"));
+                }
             }
 
             // Generic KHR Simple Controller fallback
@@ -352,7 +356,9 @@ namespace FRCBananaSim::VR
             if (actionSet == XR_NULL_HANDLE || sessionState != XR_SESSION_STATE_FOCUSED)
             {
                 leftCtrl.active = false;
+                leftCtrl.aimPoseValid = false;
                 rightCtrl.active = false;
+                rightCtrl.aimPoseValid = false;
                 return;
             }
 
@@ -363,24 +369,23 @@ namespace FRCBananaSim::VR
             if (XR_FAILED(xrSyncActions(session, &syncInfo))) return;
 
             auto readHand = [&](int idx, VrControllerState& dst) {
+                bool aimValid = false;
                 XrSpaceLocation loc{ XR_TYPE_SPACE_LOCATION };
                 if (handAimSpaces[idx] != XR_NULL_HANDLE &&
                     XR_SUCCEEDED(xrLocateSpace(handAimSpaces[idx], refSpace, frameState.predictedDisplayTime, &loc)) &&
                     (loc.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) &&
                     (loc.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT))
                 {
-                    dst.active = true;
+                    aimValid = true;
                     dst.aimPoseStage.position = glm::vec3(loc.pose.position.x, loc.pose.position.y, loc.pose.position.z);
                     dst.aimPoseStage.orientation = glm::quat(
                         loc.pose.orientation.w, loc.pose.orientation.x,
                         loc.pose.orientation.y, loc.pose.orientation.z);
                     dst.aimPoseWorld = TransformStagePoseToWorld(anchor, dst.aimPoseStage);
                 }
-                else
-                {
-                    dst.active = false;
-                }
+                dst.aimPoseValid = aimValid;
 
+                bool anyActionActive = aimValid;
                 XrActionStateGetInfo gi{ XR_TYPE_ACTION_STATE_GET_INFO };
                 gi.action = triggerAction;
                 gi.subactionPath = handPaths[idx];
@@ -388,6 +393,7 @@ namespace FRCBananaSim::VR
                 if (XR_SUCCEEDED(xrGetActionStateFloat(session, &gi, &trig)) && trig.isActive)
                 {
                     dst.triggerValue = trig.currentState;
+                    anyActionActive = true;
                 }
                 else
                 {
@@ -401,8 +407,9 @@ namespace FRCBananaSim::VR
 
                 gi.action = gripAction;
                 XrActionStateFloat grip{ XR_TYPE_ACTION_STATE_FLOAT };
-                dst.gripValue = (XR_SUCCEEDED(xrGetActionStateFloat(session, &gi, &grip)) && grip.isActive)
-                    ? grip.currentState : 0.0f;
+                const bool gripOk = (XR_SUCCEEDED(xrGetActionStateFloat(session, &gi, &grip)) && grip.isActive);
+                if (gripOk) anyActionActive = true;
+                dst.gripValue = gripOk ? grip.currentState : 0.0f;
                 const bool gripDown = dst.gripValue > 0.65f;
                 dst.gripJustPressed = gripDown && !prevGripPressed[idx];
                 dst.gripPressed = gripDown;
@@ -413,6 +420,7 @@ namespace FRCBananaSim::VR
                 if (XR_SUCCEEDED(xrGetActionStateVector2f(session, &gi, &stick)) && stick.isActive)
                 {
                     dst.thumbstick = glm::vec2(stick.currentState.x, stick.currentState.y);
+                    anyActionActive = true;
                 }
                 else
                 {
@@ -421,21 +429,25 @@ namespace FRCBananaSim::VR
 
                 gi.action = thumbstickClickAction;
                 XrActionStateBoolean stickClk{ XR_TYPE_ACTION_STATE_BOOLEAN };
-                dst.thumbstickClick = (XR_SUCCEEDED(xrGetActionStateBoolean(session, &gi, &stickClk)) &&
-                                       stickClk.isActive && stickClk.currentState == XR_TRUE);
+                const bool stickClkOk = (XR_SUCCEEDED(xrGetActionStateBoolean(session, &gi, &stickClk)) && stickClk.isActive);
+                if (stickClkOk) anyActionActive = true;
+                dst.thumbstickClick = stickClkOk && (stickClk.currentState == XR_TRUE);
 
                 gi.action = primaryBtnAction;
                 XrActionStateBoolean prim{ XR_TYPE_ACTION_STATE_BOOLEAN };
-                dst.primaryButton = (XR_SUCCEEDED(xrGetActionStateBoolean(session, &gi, &prim)) &&
-                                     prim.isActive && prim.currentState == XR_TRUE);
+                const bool primOk = (XR_SUCCEEDED(xrGetActionStateBoolean(session, &gi, &prim)) && prim.isActive);
+                if (primOk) anyActionActive = true;
+                dst.primaryButton = primOk && (prim.currentState == XR_TRUE);
 
                 gi.action = secondaryBtnAction;
                 XrActionStateBoolean sec{ XR_TYPE_ACTION_STATE_BOOLEAN };
-                const bool secDown = (XR_SUCCEEDED(xrGetActionStateBoolean(session, &gi, &sec)) &&
-                                      sec.isActive && sec.currentState == XR_TRUE);
+                const bool secOk = (XR_SUCCEEDED(xrGetActionStateBoolean(session, &gi, &sec)) && sec.isActive);
+                if (secOk) anyActionActive = true;
+                const bool secDown = secOk && (sec.currentState == XR_TRUE);
                 const bool secJust = secDown && !prevSecondaryBtn[idx];
                 prevSecondaryBtn[idx] = secDown;
                 dst.secondaryButton = secDown;
+                dst.active = anyActionActive;
 
                 if (idx == 0)
                 {

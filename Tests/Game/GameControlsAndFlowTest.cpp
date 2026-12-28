@@ -172,6 +172,22 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_TRUE(ctx, actSwap.driveForward < -0.4);
             TEST_EXPECT_TRUE(ctx, actSwap.rotate > 0.3);
 
+            // Controller active with thumbstick/buttons even if 6DOF aimPoseValid dropped (hand resting out of FOV)
+            // and pressing right B (secondaryButton) does not trigger recenterVr (default R3).
+            VR::VrControllerState leftNoPose{};
+            VR::VrControllerState rightB{};
+            leftNoPose.active = true;
+            leftNoPose.aimPoseValid = false;
+            leftNoPose.thumbstick = { 0.0f, 0.9f };
+            rightB.active = true;
+            rightB.aimPoseValid = true;
+            rightB.secondaryButton = true;
+            rightB.recenterJustPressed = true;
+            const GameActions actBOnly = gi.Poll(nullInput, nullptr, GameSettings{}, &leftNoPose, &rightB, false);
+            TEST_EXPECT_TRUE(ctx, actBOnly.driveForward > 0.7);
+            TEST_EXPECT_TRUE(ctx, actBOnly.liftIntake);
+            TEST_EXPECT_FALSE(ctx, actBOnly.recenterVr);
+
             TEST_EXPECT_TRUE(ctx, std::string(GameInput::KeyDisplayName(GLFW_KEY_SPACE)) == "Space");
             TEST_EXPECT_TRUE(ctx, std::string(GameInput::KeyDisplayName(-1)) == "Unbound");
         }

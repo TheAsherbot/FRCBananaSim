@@ -123,6 +123,7 @@ namespace FRCBananaSim::VR
     struct VrControllerState
     {
         bool active = false;
+        bool aimPoseValid = false;
         VrPose aimPoseStage{};
         VrPose aimPoseWorld{};
         float triggerValue = 0.0f;

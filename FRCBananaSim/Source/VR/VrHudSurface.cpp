@@ -113,7 +113,7 @@ namespace FRCBananaSim::VR
         io.DisplaySize = ImVec2(static_cast<float>(width), static_cast<float>(height));
         io.DeltaTime = std::clamp(dtSeconds, 1.0f / 240.0f, 0.1f);
 
-        lastHit_ = controller.active
+        lastHit_ = (controller.active && controller.aimPoseValid)
             ? IntersectAimRayWithQuad(controller.aimPoseStage, quad)
             : VrHudRayHit{};
 

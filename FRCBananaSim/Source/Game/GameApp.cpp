@@ -380,8 +380,8 @@ namespace FRCBananaSim::Game
         {
             if (slotIdx != 0) return;
             Renderer::BuildAutoVisualsForRobot(scene, assembled, robotDir, false,
-                renderer.GetRenderSettings().smartPbr.renderRobotGlbMeshes,
-                renderer.GetRenderSettings().smartPbr.renderBumpersOnGlb,
+                /*renderRobotGlbMeshes=*/false,
+                /*renderBumpersOnGlb=*/false,
                 robotVisuals, rollerVisuals);
         };
 
@@ -764,6 +764,8 @@ namespace FRCBananaSim::Game
             qualityIndex = std::clamp(index, 0, 3);
             auto profile = renderer.GetRenderSettings();
             profile.fidelityTier = kTiers[qualityIndex];
+            profile.smartPbr.renderRobotGlbMeshes = false;
+            profile.smartPbr.renderBumpersOnGlb = false;
             renderer.ApplyRenderSettings(profile);
             settings.qualityIndex = qualityIndex;
             saveSettings();
@@ -1307,6 +1309,19 @@ namespace FRCBananaSim::Game
                     matchCtl && matchCtl->MatchRunning() ? 1 : 0,
                     QualityName(qualityIndex));
                 lines.emplace_back(buf);
+                if (vrSession.IsActive())
+                {
+                    const auto& lCtrlDbg = vrSession.GetLeftController();
+                    const auto& rCtrlDbg = vrSession.GetRightController();
+                    std::snprintf(buf, sizeof(buf),
+                        "VR L(act=%d aim=%d stk=%.2f,%.2f) R(act=%d stk=%.2f,%.2f) -> drv=(%.2f,%.2f,%.2f)",
+                        lCtrlDbg.active ? 1 : 0, lCtrlDbg.aimPoseValid ? 1 : 0,
+                        lCtrlDbg.thumbstick.x, lCtrlDbg.thumbstick.y,
+                        rCtrlDbg.active ? 1 : 0,
+                        rCtrlDbg.thumbstick.x, rCtrlDbg.thumbstick.y,
+                        actions.driveForward, actions.driveLeft, actions.rotate);
+                    lines.emplace_back(buf);
+                }
                 DrawDebugOverlay(lines);
             }
             renderer.EndFrame();
@@ -1327,16 +1342,12 @@ namespace FRCBananaSim::Game
                     {
                         const auto& rCtrl = vrSession.GetRightController();
                         const auto& lCtrl = vrSession.GetLeftController();
-                        if (rCtrl.recenterJustPressed)
-                        {
-                            VR::RecenterStageAnchor(vrAnchor, vrSession.GetLastHeadPoseStage());
-                        }
                         const auto& sub = renderSystemPtr->GetLastSubmission();
                         renderer.PrepareSharedShadowPass(sub, cycView, unionFovDeg, unionAspect, 0.05f);
 
-                        const auto& aimCtrl = rCtrl.active ? rCtrl : lCtrl;
+                        const auto& aimCtrl = (rCtrl.active && rCtrl.aimPoseValid) ? rCtrl : lCtrl;
                         VR::VrHudRayHit hudHit{};
-                        if (aimCtrl.active)
+                        if (aimCtrl.active && aimCtrl.aimPoseValid)
                         {
                             hudHit = VR::VrHudSurface::IntersectAimRayWithQuad(aimCtrl.aimPoseStage, vrHudQuad);
                         }
@@ -1363,7 +1374,7 @@ namespace FRCBananaSim::Game
                             desc.blitDepthToTarget = true;
                             renderer.RenderExternalView(eye == 0 ? "game_vr_eye_0" : "game_vr_eye_1", desc, sub);
 
-                            if (aimCtrl.active && hudHit.hit &&
+                            if (aimCtrl.active && aimCtrl.aimPoseValid && hudHit.hit &&
                                 (state == State::Menu || state == State::Paused || state == State::Results))
                             {
                                 const glm::vec3 rayStart = aimCtrl.aimPoseWorld.position;
