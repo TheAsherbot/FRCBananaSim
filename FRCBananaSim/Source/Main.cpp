@@ -82,6 +82,12 @@
 #include "Renderer/Systems/RenderSystem.h"
 #include "Renderer/UI/VisualStudioPanel.h"
 #include "Renderer/UI/LimelightStudioPanel.h"
+#include "Renderer/UI/CoachStationPanel.h"
+#include "VR/VrSession.h"
+#include "VR/VrStationRig.h"
+#include "VR/VrHudSurface.h"
+#include "VR/VrHostServer.h"
+#include "Calibration/Sha256.h"
 #include "Telemetry/DrivetrainLogger.h"
 #include "Telemetry/TelemeteryViewer/TelemetryMacros.h"
 #include "Telemetry/TelemeteryViewer/TelemetryManager.h"
@@ -103,6 +109,7 @@
 #include "Utils/DebugDraw.h"
 #include "Utils/Log.h"
 
+#include "Renderer/GlApi.h"
 #include <GLFW/glfw3.h>
 #include <imgui/imgui.h>
 #include <glm/glm.hpp>
@@ -132,6 +139,14 @@
 #define NOMINMAX
 #include <windows.h>
 #include <shlobj.h>
+
+// Force NVIDIA Optimus / AMD PowerXpress laptops to bind the OpenGL context to
+// the discrete high-performance GPU so OpenXR (Meta Quest Link) matches the HMD GPU
+// instead of failing xrCreateSession with XR_ERROR_GRAPHICS_DEVICE_INVALID on an iGPU.
+extern "C" {
+    __declspec(dllexport) unsigned long NvOptimusEnablement = 0x00000001;
+    __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
+}
 #endif
 
 using namespace FRCBananaSim::Core::ECS::Core;
@@ -571,6 +586,12 @@ int main(int argc, char* argv[])
     bool enableVisionWeb = true;
     bool profileFrames = false;
     bool activateLimelights = false;
+    bool cliStartVr = false;
+    bool cliStartVrHost = false;
+    bool cliVrSeated = false;
+    bool cliEnableNetHal = false;
+    FRCBananaSim::VR::VrPresentationMode cliVrMode = FRCBananaSim::VR::VrPresentationMode::CompetitionCoach;
+    std::string cliVrStation;
     FRCBananaSim::Vision::VisionPipelineMode visionPipelineMode = FRCBananaSim::Vision::VisionPipelineMode::VisionOnly;
     FRCBananaSim::Vision::VisionThreadingMode visionThreadingMode = FRCBananaSim::Vision::VisionThreadingMode::Multithreaded;
     double exitAfterSimS = 0.0;
@@ -597,6 +618,44 @@ int main(int argc, char* argv[])
         else if (arg == "--activate-limelights")
         {
             activateLimelights = true;
+        }
+        else if (arg == "--vr")
+        {
+            cliStartVr = true;
+        }
+        else if (arg == "--vr-host")
+        {
+            cliStartVrHost = true;
+        }
+        else if (arg == "--vr-seated")
+        {
+            cliVrSeated = true;
+        }
+        else if (arg == "--net-hal")
+        {
+            cliEnableNetHal = true;
+        }
+        else if (arg == "--vr-mode" && i + 1 < argc)
+        {
+            const std::string m = argv[++i] ? argv[i] : "";
+            cliVrMode = (m == "solo" || m == "hud")
+                ? FRCBananaSim::VR::VrPresentationMode::SoloFullHud
+                : FRCBananaSim::VR::VrPresentationMode::CompetitionCoach;
+        }
+        else if (arg.rfind("--vr-mode=", 0) == 0)
+        {
+            const std::string m = arg.substr(10);
+            cliVrMode = (m == "solo" || m == "hud")
+                ? FRCBananaSim::VR::VrPresentationMode::SoloFullHud
+                : FRCBananaSim::VR::VrPresentationMode::CompetitionCoach;
+        }
+        else if (arg == "--vr-station" && i + 1 < argc)
+        {
+            cliVrStation = argv[++i] ? argv[i] : "";
+        }
+        else if (arg.rfind("--vr-station=", 0) == 0)
+        {
+            cliVrStation = arg.substr(13);
         }
         else if (arg == "--limelight" && i + 1 < argc)
         {
@@ -902,6 +961,7 @@ int main(int argc, char* argv[])
     slot0Config.hasExplicitStartPose = false; // field/station pose, else quarter-field
 
     slot0Config.enableTransports = true;
+    slot0Config.enableNetworkHal = cliEnableNetHal;
 
 
 
@@ -1643,11 +1703,19 @@ int main(int argc, char* argv[])
                           "../../FRCBananaSim/Resources"}) {
             auto pack = FRCBananaSim::Field::DiscoverFieldPack(want, root);
             if (!pack && want.empty()) {
-                // Multiple packs and none configured: load the
-                // first instead of no game at all.
+                // Multiple packs and none configured: prefer REBUILT Block_Field
+                // (or any *Block* pack) over bare "Field", else first pack.
                 auto packs = FRCBananaSim::Field::ListFieldPacks(root);
-                if (!packs.empty())
-                    pack = std::filesystem::path(root) / "Fields" / packs[0];
+                if (!packs.empty()) {
+                    std::string chosen = packs[0];
+                    for (const auto& p : packs) {
+                        if (p == "REBUILT Block_Field" || p.find("Block") != std::string::npos) {
+                            chosen = p;
+                            break;
+                        }
+                    }
+                    pack = std::filesystem::path(root) / "Fields" / chosen;
+                }
             }
             if (!pack) continue;
 
@@ -1656,6 +1724,7 @@ int main(int argc, char* argv[])
             {
                 fieldStatus = world.GetFieldManifest().seasonName;
                 loadedFieldPack = pack.value().filename().string();
+                SIM_LOG_INFO("Loaded field pack: " << loadedFieldPack << " (" << fieldStatus << ")");
                 BuildFieldVisuals(scene, renderer, world.GetFieldManifest(),
                     pack.value(), hideSolidMeshes, fieldVisualEntities, hasFieldVisualGlb,
                     fieldIndicatorEntities);
@@ -1775,7 +1844,7 @@ int main(int argc, char* argv[])
     FRCBananaSim::Session::TransportState& lastTransportState = slot0->lastTransportState;
     auto updateBallAndRollerTracking = [&](double stepDt)
     {
-        // Sync visual roller spins from FlywheelComponent::angularPositionRad
+        // Sync visual roller spins and centrifugal radial expansion from FlywheelComponent
         for (const auto& slotRollers : slotRollerVisuals)
         for (const auto& rv : slotRollers)
         {
@@ -1784,9 +1853,21 @@ int main(int argc, char* argv[])
             auto* t = scene.GetComponent<TransformComponent>(rv.visualEntity);
             if (!fw || !t) continue;
 
-
-            float spinRad = static_cast<float>(fw->angularPositionRad * rv.speedRatio * (rv.inverted ? -1.0 : 1.0));
+            const double dirScale = rv.speedRatio * (rv.inverted ? -1.0 : 1.0);
+            float spinRad = static_cast<float>(fw->angularPositionRad * dirScale);
             t->rotation = glm::angleAxis(spinRad, rv.spinAxisLocal) * rv.baseLocalRot;
+
+            if (rv.maxDiameterExpansionM > 1e-6 && rv.baseRadiusM > 1e-6)
+            {
+                const double effR = FRCBananaSim::Robot::Mechanisms::Components::RollerComponent::ComputeEffectiveRadiusM(
+                    rv.baseRadiusM, rv.maxDiameterExpansionM, rv.expansionRefRpm,
+                    fw->angularVelocityRadPerSec * dirScale);
+                const float radialScale = static_cast<float>(effR / rv.baseRadiusM);
+                t->scale = glm::vec3(
+                    rv.baseLocalScale.x * radialScale,
+                    rv.baseLocalScale.y,
+                    rv.baseLocalScale.z * radialScale);
+            }
         }
 
         // Track ball flight & trajectory trails using transforms/velocities
@@ -1948,9 +2029,233 @@ int main(int argc, char* argv[])
         ++totalSimSteps;
     };
     
+    // 11B. OpenXR PCVR Session, Dual-Mode HUD Quad, & Standalone Quest LAN Host
+    FRCBananaSim::VR::VrSession vrSession;
+    FRCBananaSim::VR::VrHudSurface vrHudSurface;
+    FRCBananaSim::VR::Net::VrHostServer vrHostServer;
+    FRCBananaSim::VR::VrHudQuadTransform vrHudQuad = FRCBananaSim::VR::MakeDefaultDriverStationHudQuad();
+    FRCBananaSim::VR::VrStageAnchor vrAnchor{};
+    FRCBananaSim::Renderer::UI::VrCoachHudData vrHudData{};
+    vrHudData.robotName = robotDisplayName;
+    vrHudData.fieldName = loadedFieldPack;
+    vrHudData.vrMode = cliVrMode;
+    vrHudData.pcViewMode = FRCBananaSim::VR::PcMonitorViewMode::AutoOrbitRobot;
+    vrHudData.seatedMode = cliVrSeated;
+    vrHudData.selectedStationIdx = 1; // Blue1
+    if (!cliVrStation.empty())
+    {
+        for (int k = 1; k <= 6; ++k)
+        {
+            if (cliVrStation == kRosterStationLabels[k])
+            {
+                vrHudData.selectedStationIdx = k;
+                vrHudData.autoFollowDsStation = false;
+                break;
+            }
+        }
+    }
+
+    auto refreshVrAnchor = [&]()
+    {
+        const auto st = kRosterStations[std::clamp(vrHudData.selectedStationIdx, 1, 6)];
+        if (world.HasFieldManifest())
+        {
+            vrAnchor = FRCBananaSim::VR::ComputeStationStageAnchor(
+                world.GetFieldManifest(), st, vrHudData.seatedMode);
+        }
+        else
+        {
+            vrAnchor = FRCBananaSim::VR::CreateCustomStageAnchor(
+                glm::vec3(0.0f, 0.0f, -9.2f), 3.14159265f, 1.65f, vrHudData.seatedMode, "Default");
+        }
+    };
+    refreshVrAnchor();
+
+    std::unordered_map<Entity, uint16_t> vrStreamEntityIds;
+    std::vector<Entity> vrStreamEntityOrder;
+
+    auto publishStandaloneManifest = [&]()
+    {
+        FRCBananaSim::VR::Net::SessionManifestPacket man{};
+        man.fieldSeasonName = world.HasFieldManifest() ? world.GetFieldManifest().seasonName : loadedFieldPack;
+        man.robotDisplayName = robotDisplayName;
+        if (world.HasFieldManifest())
+        {
+            const auto& fm = world.GetFieldManifest();
+            man.fieldLengthM = fm.fieldLengthM;
+            man.fieldWidthM = fm.fieldWidthM;
+            for (const auto& [k, v] : fm.allianceStations)
+            {
+                man.stations.emplace_back(k, v);
+            }
+            for (size_t li = 0; li < fm.indicatorLights.size() && li < 64; ++li)
+            {
+                const auto& o = fm.indicatorLights[li];
+                const auto cEng = FRCBananaSim::Field::FieldCoords::WpiNwuToEngine(
+                    o.centerM, fm.fieldLengthM, fm.fieldWidthM);
+                FRCBananaSim::VR::Net::IndicatorLightDescriptor ind{};
+                ind.allianceIsRed = (o.alliance == "Red") ? 1 : 0;
+                ind.centerEngine[0] = static_cast<float>(cEng.x);
+                ind.centerEngine[1] = static_cast<float>(cEng.y);
+                ind.centerEngine[2] = static_cast<float>(cEng.z);
+                ind.halfExtentsEngine[0] = static_cast<float>(o.halfExtentsM.y);
+                ind.halfExtentsEngine[1] = static_cast<float>(o.halfExtentsM.z);
+                ind.halfExtentsEngine[2] = static_cast<float>(o.halfExtentsM.x);
+                const glm::quat q = glm::angleAxis(glm::radians(static_cast<float>(o.yawDeg)), glm::vec3(0, 1, 0));
+                ind.quatEngine[0] = q.w; ind.quatEngine[1] = q.x; ind.quatEngine[2] = q.y; ind.quatEngine[3] = q.z;
+                man.indicatorLights.push_back(ind);
+            }
+        }
+        man.presentationMode = vrHudData.vrMode;
+        man.activeStation = static_cast<uint8_t>(kRosterStations[std::clamp(vrHudData.selectedStationIdx, 1, 6)]);
+
+        // Catalog all visible meshes (field GLB, every robot link, and game pieces) + register unique GLB files
+        vrStreamEntityIds.clear();
+        vrStreamEntityOrder.clear();
+        std::unordered_map<std::string, std::string> pathToLogicalId;
+        uint16_t nextId = 0;
+
+        scene.Each<MeshComponent, WorldTransformComponent>(
+            [&](Entity e, MeshComponent& mesh, WorldTransformComponent& wt)
+        {
+            if (mesh.alpha <= 0.001f || nextId >= FRCBananaSim::VR::Net::kMaxDeltaEntities) return;
+            const uint16_t eid = nextId++;
+            vrStreamEntityIds[e] = eid;
+            vrStreamEntityOrder.push_back(e);
+
+            FRCBananaSim::VR::Net::EntityVisualDescriptor vd{};
+            vd.entityId = eid;
+            vd.scale[0] = wt.worldScale.x; vd.scale[1] = wt.worldScale.y; vd.scale[2] = wt.worldScale.z;
+            vd.colorRgba[0] = mesh.color.r; vd.colorRgba[1] = mesh.color.g;
+            vd.colorRgba[2] = mesh.color.b; vd.colorRgba[3] = mesh.alpha;
+
+            if (mesh.shape == PrimitiveShape::GlbMesh && !mesh.glbAssetPath.empty())
+            {
+                vd.visualKind = 1;
+                vd.assetScopeKey = mesh.assetScopeKey;
+                auto it = pathToLogicalId.find(mesh.glbAssetPath);
+                if (it == pathToLogicalId.end())
+                {
+                    const std::string lid = "glb_" + std::to_string(pathToLogicalId.size());
+                    pathToLogicalId[mesh.glbAssetPath] = lid;
+                    vrHostServer.RegisterAssetFile(lid, mesh.glbAssetPath);
+
+                    FRCBananaSim::VR::Net::AssetDescriptor ad{};
+                    ad.logicalId = lid;
+                    ad.relativePath = std::filesystem::path(mesh.glbAssetPath).filename().string();
+                    ad.sha256 = FRCBananaSim::Calibration::ComputeFileRawSha256(mesh.glbAssetPath);
+                    std::error_code ec;
+                    ad.byteSize = std::filesystem::file_size(mesh.glbAssetPath, ec);
+                    man.assets.push_back(std::move(ad));
+                    vd.assetLogicalId = lid;
+                }
+                else
+                {
+                    vd.assetLogicalId = it->second;
+                }
+            }
+            else
+            {
+                vd.visualKind = 0;
+                vd.primitiveShape = static_cast<uint8_t>(mesh.shape);
+            }
+            man.entityVisuals.push_back(std::move(vd));
+        });
+
+        vrHostServer.SetSessionManifest(man);
+    };
+
+    auto startVrSessionFn = [&]()
+    {
+        if (vrSession.IsActive()) return;
+        FRCBananaSim::VR::VrSessionInitDesc desc{};
+        desc.appName = "FRCBananaSim";
+        desc.resolutionScale = vrHudData.resolutionScale;
+        if (vrSession.Initialize(desc))
+        {
+            vrHudSurface.Initialize(desc.hudQuadWidth, desc.hudQuadHeight);
+            refreshVrAnchor();
+        }
+        vrHudData.vrTelemetry = vrSession.GetTelemetry();
+    };
+    auto stopVrSessionFn = [&]()
+    {
+        vrHudSurface.Shutdown();
+        vrSession.Shutdown();
+        vrHudData.vrTelemetry = vrSession.GetTelemetry();
+    };
+    auto startStandaloneHostFn = [&]()
+    {
+        publishStandaloneManifest();
+        vrHostServer.Start();
+        vrHudData.hostStats = vrHostServer.GetStats();
+    };
+    auto stopStandaloneHostFn = [&]()
+    {
+        vrHostServer.Stop();
+        vrHudData.hostStats = vrHostServer.GetStats();
+    };
+
+    if (cliStartVr) startVrSessionFn();
+    if (cliStartVrHost) startStandaloneHostFn();
+
+    FRCBananaSim::Renderer::UI::VrCoachHudActions vrHudActions{};
+    vrHudActions.onToggleVrSession = [&](bool en) { if (en) startVrSessionFn(); else stopVrSessionFn(); };
+    vrHudActions.onToggleStandaloneHost = [&](bool en) { if (en) startStandaloneHostFn(); else stopStandaloneHostFn(); };
+    vrHudActions.onSetVrMode = [&](FRCBananaSim::VR::VrPresentationMode m) {
+        vrHudData.vrMode = m;
+        publishStandaloneManifest();
+    };
+    vrHudActions.onSetPcViewMode = [&](FRCBananaSim::VR::PcMonitorViewMode m) { vrHudData.pcViewMode = m; };
+    vrHudActions.onRecenterVr = [&]() {
+        FRCBananaSim::VR::RecenterStageAnchor(vrAnchor, vrSession.GetLastHeadPoseStage());
+    };
+    vrHudActions.onSelectStation = [&](int idx) {
+        vrHudData.selectedStationIdx = std::clamp(idx, 1, 6);
+        vrHudData.autoFollowDsStation = false;
+        refreshVrAnchor();
+        publishStandaloneManifest();
+    };
+    vrHudActions.onSetSeatedMode = [&](bool seated) {
+        vrHudData.seatedMode = seated;
+        vrAnchor.seatedMode = seated;
+        FRCBananaSim::VR::RecenterStageAnchor(vrAnchor, vrSession.GetLastHeadPoseStage());
+    };
+    vrHudActions.onSetAutoFollowStation = [&](bool autoF) { vrHudData.autoFollowDsStation = autoF; };
+    vrHudActions.onStartMatch = [&]() { if (auto* mc = world.GetMatchController()) mc->StartMatch(); };
+    vrHudActions.onStopMatch = [&]() { if (auto* mc = world.GetMatchController()) mc->StopMatch(); };
+    vrHudActions.onResetField = [&]() {
+        projectileTrajectoryHistory.clear();
+        shotRecords.clear();
+        if (auto* mc = world.GetMatchController()) mc->ResetField();
+    };
+    vrHudActions.onClearScore = [&]() { if (auto* mc = world.GetMatchController()) mc->ClearScore(); };
+    vrHudActions.onSpawnBall = [&]() {
+        auto* chassisT = scene.GetComponent<TransformComponent>(robot.chassisEntity);
+        const glm::vec3 basePos = chassisT ? chassisT->position : glm::vec3(0.0f);
+        const glm::vec3 fwd = chassisT ? (chassisT->rotation * glm::vec3(0.0f, 0.0f, 1.0f)) : glm::vec3(0.0f, 0.0f, 1.0f);
+        world.SpawnFreeGamePiece(basePos + fwd * 1.15f + glm::vec3(0.0f, 0.35f, 0.0f), glm::vec3(0.0f));
+    };
+    vrHudActions.onResetSimulation = [&]() { resetSimulation(); };
+
     // 12. Engine Loop Configuration (200 Hz outer loop; SimulationWorld substeps at 1 kHz).
     FRCBananaSim::Core::Engine engine(
         FRCBananaSim::Session::kOuterStepHz, 0.0);
+
+    engine.SetFramePacingCallback([&]() -> bool
+    {
+        if (!vrSession.IsActive()) return false;
+        if (!vrSession.PollEvents())
+        {
+            stopVrSessionFn();
+            return false;
+        }
+        if (vrSession.IsSessionRunning())
+        {
+            return vrSession.WaitAndBeginFrame();
+        }
+        return false;
+    });
 
     engine.SetFixedUpdateCallback([&](double dt)
     {
@@ -2262,10 +2567,327 @@ int main(int argc, char* argv[])
             }
         }
 
+        // Auto-follow Driver Station alliance station when VR or Standalone Host is active
+        if (vrHudData.autoFollowDsStation && robotInputs.allianceStation != FRCBananaSim::Control::AllianceStation::Unknown)
+        {
+            for (int k = 1; k <= 6; ++k)
+            {
+                if (kRosterStations[k] == robotInputs.allianceStation && vrHudData.selectedStationIdx != k)
+                {
+                    vrHudData.selectedStationIdx = k;
+                    refreshVrAnchor();
+                    if (vrHostServer.IsRunning()) publishStandaloneManifest();
+                    break;
+                }
+            }
+        }
+
+        // Update PC Monitor camera when VR / Standalone Quest Host is active (Match Spectator / Coach View)
+        const bool vrOrHostActive = vrSession.IsActive() || vrHostServer.IsRunning();
+        static std::array<FRCBananaSim::VR::VrEyeView, 2> s_lastVrEyeViews{};
+        static bool s_hasLastVrEyeViews = false;
+        if (vrOrHostActive)
+        {
+            auto* chassisT = scene.GetComponent<TransformComponent>(robot.chassisEntity);
+            const glm::vec3 robotPos = chassisT ? chassisT->position : glm::vec3(0.0f, 0.3f, 0.0f);
+            if (vrHudData.pcViewMode == FRCBananaSim::VR::PcMonitorViewMode::AutoOrbitRobot)
+            {
+                camera.SetMode(FRCBananaSim::Renderer::Camera::Mode::Orbit);
+                camera.orbitTarget = robotPos + glm::vec3(0.0f, 0.45f, 0.0f);
+            }
+            else if (vrHudData.pcViewMode == FRCBananaSim::VR::PcMonitorViewMode::SidelineBroadcast)
+            {
+                camera.SetMode(FRCBananaSim::Renderer::Camera::Mode::FreeFly);
+                const float halfW = world.HasFieldManifest()
+                    ? static_cast<float>(world.GetFieldManifest().fieldWidthM * 0.5)
+                    : 4.1f;
+                const glm::vec3 camPos(halfW + 4.8f, 4.4f, robotPos.z * 0.45f);
+                const glm::vec3 lookDir = glm::normalize((robotPos + glm::vec3(0.0f, 0.4f, 0.0f)) - camPos);
+                camera.position = camPos;
+                camera.yawDegrees = glm::degrees(std::atan2(lookDir.z, lookDir.x));
+                camera.pitchDegrees = std::clamp(glm::degrees(std::asin(std::clamp(lookDir.y, -0.99f, 0.99f))), -85.0f, 85.0f);
+            }
+            else if (vrHudData.pcViewMode == FRCBananaSim::VR::PcMonitorViewMode::OverheadTactical)
+            {
+                camera.SetMode(FRCBananaSim::Renderer::Camera::Mode::FreeFly);
+                camera.position = glm::vec3(0.0f, 16.5f, 0.01f);
+                camera.yawDegrees = -90.0f;
+                camera.pitchDegrees = -88.5f;
+            }
+            else if (vrHudData.pcViewMode == FRCBananaSim::VR::PcMonitorViewMode::VrLeftEyeMirror && s_hasLastVrEyeViews)
+            {
+                camera.SetMode(FRCBananaSim::Renderer::Camera::Mode::FreeFly);
+                camera.position = s_lastVrEyeViews[0].eyePosWorld;
+                const glm::vec3 fwd = glm::normalize(s_lastVrEyeViews[0].eyeRotWorld * glm::vec3(0.0f, 0.0f, -1.0f));
+                camera.yawDegrees = glm::degrees(std::atan2(fwd.z, fwd.x));
+                camera.pitchDegrees = std::clamp(glm::degrees(std::asin(std::clamp(fwd.y, -0.99f, 0.99f))), -85.0f, 85.0f);
+            }
+        }
+
         // B. Propagate world transforms and render solid 3D meshes (including PBR AprilTags).
         {
             FRCBananaSim::Telemetry::SliceProfiler::ScopedNs sceneSysScope(frameProf, profStats.renderSceneSystemsNs);
             scene.RenderUpdateSystems();
+        }
+
+        // Refresh VR / Coach HUD snapshot (used by VR Solo Quad, PC Match Spectator, Coach Station, and Standalone Host)
+        {
+            const bool sharedActive =
+                lastTransportState.active == FRCBananaSim::Session::ActiveTransport::SharedMemory;
+            const bool wsConnected = !sharedActive && cachedWsDiag.connected;
+            vrHudData.transportConnected = sharedActive || wsConnected;
+            vrHudData.transportLabel = sharedActive ? "SharedMemory v4 (1 kHz)"
+                : (wsConnected ? "HALSim WebSocket" : "Disconnected");
+            vrHudData.dsAttached = sharedActive ? robotInputs.dsAttached : cachedWsDiag.dsAttached;
+            vrHudData.dsEnabled = sharedActive ? lastTransportState.robotEnabled : cachedWsDiag.dsEnabled;
+            vrHudData.dsAutonomous = sharedActive ? lastTransportState.autonomous : cachedWsDiag.dsAutonomous;
+            vrHudData.dsTest = sharedActive ? lastTransportState.testMode : cachedWsDiag.dsTest;
+            vrHudData.dsEStopped = sharedActive ? lastTransportState.eStopped : cachedWsDiag.dsEstop;
+            vrHudData.dsFmsAttached = robotInputs.fmsAttached;
+            vrHudData.dsMatchTimeS = robotInputs.matchTimeValid ? robotInputs.matchTime : -1.0;
+            vrHudData.gameSpecificMessage = robotInputs.gameSpecificMessage;
+            vrHudData.allianceStation = robotInputs.allianceStation;
+            if (auto* mc = world.GetMatchController())
+            {
+                vrHudData.hasMatchController = true;
+                vrHudData.matchRunning = mc->MatchRunning();
+                vrHudData.matchElapsedS = mc->MatchElapsedS();
+                vrHudData.matchPhase = mc->Phase();
+                vrHudData.blueScore = mc->Scoring().BlueScore();
+                vrHudData.redScore = mc->Scoring().RedScore();
+            }
+            else
+            {
+                vrHudData.hasMatchController = false;
+            }
+            vrHudData.batteryVoltage = robotOutputs.batteryTerminalVoltage;
+            vrHudData.busCurrentA = robotOutputs.totalBusCurrent;
+            vrHudData.brownedOut = robotOutputs.isBrownedOut;
+            if (auto* rb = scene.GetComponent<RigidBodyComponent>(robot.chassisEntity))
+            {
+                vrHudData.robotSpeedMps = glm::length(glm::vec2(rb->linearVelocity.x, rb->linearVelocity.z));
+            }
+            vrHudData.simSpeed = simSpeed;
+            vrHudData.simTimeS = simTimeS;
+            vrHudData.fps = ImGui::GetIO().Framerate;
+            vrHudData.vrTelemetry = vrSession.GetTelemetry();
+            vrHudData.hostStats = vrHostServer.GetStats();
+        }
+
+        // B1. PCVR OpenXR Stereo Render Pass (Shared Cyclopean Shadows + Dual Eye Swapchains + Optional Solo HUD Quad)
+        if (vrSession.IsActive())
+        {
+            const auto vrStartT = std::chrono::steady_clock::now();
+            bool submitHudQuad = false;
+            if (vrSession.ShouldRenderFrame())
+            {
+                glm::mat4 cyclopeanView{ 1.0f };
+                float unionFovDeg = 100.0f;
+                float unionAspect = 1.15f;
+                if (vrSession.LocateViewsAndControllers(
+                        vrAnchor, 0.05f, 300.0f,
+                        s_lastVrEyeViews, cyclopeanView, unionFovDeg, unionAspect))
+                {
+                    s_hasLastVrEyeViews = true;
+                    const auto& rightCtrl = vrSession.GetRightController();
+                    const auto& leftCtrl = vrSession.GetLeftController();
+                    if (rightCtrl.recenterJustPressed)
+                    {
+                        FRCBananaSim::VR::RecenterStageAnchor(vrAnchor, vrSession.GetLastHeadPoseStage());
+                    }
+                    if (rightCtrl.modeToggleJustPressed)
+                    {
+                        vrHudData.vrMode = (vrHudData.vrMode == FRCBananaSim::VR::VrPresentationMode::SoloFullHud)
+                            ? FRCBananaSim::VR::VrPresentationMode::CompetitionCoach
+                            : FRCBananaSim::VR::VrPresentationMode::SoloFullHud;
+                        if (vrHostServer.IsRunning()) publishStandaloneManifest();
+                    }
+
+                    const auto& sub = renderSystemPtr->GetLastSubmission();
+                    renderer.PrepareSharedShadowPass(sub, cyclopeanView, unionFovDeg, unionAspect, 0.05f);
+
+                    const bool isSoloHud = (vrHudData.vrMode == FRCBananaSim::VR::VrPresentationMode::SoloFullHud);
+                    const auto& aimCtrl = rightCtrl.active ? rightCtrl : leftCtrl;
+                    FRCBananaSim::VR::VrHudRayHit hudHit{};
+                    if (isSoloHud && aimCtrl.active)
+                    {
+                        hudHit = FRCBananaSim::VR::VrHudSurface::IntersectAimRayWithQuad(aimCtrl.aimPoseStage, vrHudQuad);
+                    }
+
+                    for (int eye = 0; eye < 2; ++eye)
+                    {
+                        uint32_t eyeFbo = 0;
+                        int eyeW = 0, eyeH = 0;
+                        bool eyeIsSrgb = true;
+                        if (!vrSession.AcquireEyeSwapchainFbo(eye, eyeFbo, eyeW, eyeH, eyeIsSrgb)) continue;
+
+                        FRCBananaSim::Renderer::ExternalViewRenderDesc desc{};
+                        desc.targetFbo = eyeFbo;
+                        desc.width = eyeW;
+                        desc.height = eyeH;
+                        desc.viewMat = s_lastVrEyeViews[eye].viewMat;
+                        desc.projMat = s_lastVrEyeViews[eye].projMat;
+                        desc.cameraPos = s_lastVrEyeViews[eye].eyePosWorld;
+                        desc.fovDeg = unionFovDeg;
+                        desc.nearPlane = 0.05f;
+                        desc.updateShadows = false; // Already rendered once via PrepareSharedShadowPass
+                        desc.sampleShadows = true;
+                        desc.targetIsSrgb = eyeIsSrgb;
+                        desc.blitDepthToTarget = true;
+                        renderer.RenderExternalView(eye == 0 ? "vr_eye_0" : "vr_eye_1", desc, sub);
+
+                        // In Solo-HUD mode ONLY, render Touch controller laser pointer onto eye buffer
+                        // (Competition Realism / Coach mode renders ZERO overlays into the headset).
+                        if (isSoloHud && aimCtrl.active && hudHit.hit)
+                        {
+                            const glm::vec3 rayStart = aimCtrl.aimPoseWorld.position;
+                            const auto hitWorld = FRCBananaSim::VR::TransformStagePoseToWorld(
+                                vrAnchor, FRCBananaSim::VR::VrPose{ hudHit.hitPosStage, glm::quat(1, 0, 0, 0) });
+                            FRCBananaSim::Utils::DebugDraw::Line(rayStart, hitWorld.position,
+                                glm::vec3(0.25f, 0.85f, 1.0f), false);
+                            glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(eyeFbo));
+                            glViewport(0, 0, eyeW, eyeH);
+                            renderer.FlushDebugDrawForView(
+                                s_lastVrEyeViews[eye].viewMat, s_lastVrEyeViews[eye].projMat, true);
+                        }
+
+                        vrSession.ReleaseEyeSwapchain(eye);
+                    }
+
+                    // Render Solo-HUD virtual Driver Station quad into OpenXR compositor layer
+                    if (isSoloHud && vrHudSurface.IsInitialized())
+                    {
+                        uint32_t hudFbo = 0;
+                        int hudW = 0, hudH = 0;
+                        if (vrSession.AcquireHudQuadFbo(hudFbo, hudW, hudH))
+                        {
+                            const float frameDt = std::clamp(ImGui::GetIO().DeltaTime, 1.0f / 240.0f, 0.05f);
+                            vrHudSurface.RenderHudQuad(hudFbo, hudW, hudH, frameDt, aimCtrl, vrHudQuad, [&]()
+                            {
+                                FRCBananaSim::Renderer::UI::DrawVrSoloQuadHud(vrHudData, vrHudActions);
+                            });
+                            vrSession.ReleaseHudQuad();
+                            submitHudQuad = true;
+                        }
+                    }
+                }
+            }
+            vrSession.EndFrame(submitHudQuad, vrHudQuad);
+            vrHudData.vrTelemetry.vrRenderMs = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - vrStartT).count();
+        }
+
+        // B1b. Standalone Quest LAN Host (90 Hz World + DS Delta Stream & Control Dispatch)
+        if (vrHostServer.IsRunning())
+        {
+            if (vrStreamEntityOrder.empty())
+            {
+                publishStandaloneManifest();
+            }
+            FRCBananaSim::VR::Net::ClientControlPacket cmd{};
+            while (vrHostServer.PopClientControl(cmd))
+            {
+                using CK = FRCBananaSim::VR::Net::ClientCommandKind;
+                if (cmd.kind == CK::SetPresentationMode)
+                {
+                    vrHudData.vrMode = (cmd.argU8 == 0)
+                        ? FRCBananaSim::VR::VrPresentationMode::SoloFullHud
+                        : FRCBananaSim::VR::VrPresentationMode::CompetitionCoach;
+                }
+                else if (cmd.kind == CK::SetAllianceStation)
+                {
+                    vrHudActions.onSelectStation(static_cast<int>(cmd.argU8));
+                }
+                else if (cmd.kind == CK::StartMatch) vrHudActions.onStartMatch();
+                else if (cmd.kind == CK::StopMatch) vrHudActions.onStopMatch();
+                else if (cmd.kind == CK::ResetField) vrHudActions.onResetField();
+                else if (cmd.kind == CK::ClearScore) vrHudActions.onClearScore();
+                else if (cmd.kind == CK::SpawnBall) vrHudActions.onSpawnBall();
+            }
+
+            static uint64_t s_vrDeltaSeq = 0;
+            FRCBananaSim::VR::Net::WorldDeltaPacket pkt{};
+            pkt.seq = ++s_vrDeltaSeq;
+            pkt.simTimeS = simTimeS;
+            pkt.presentationMode = static_cast<uint8_t>(vrHudData.vrMode);
+            pkt.activeStation = static_cast<uint8_t>(
+                kRosterStations[std::clamp(vrHudData.selectedStationIdx, 1, 6)]);
+
+            uint32_t dsFlags = 0;
+            if (vrHudData.dsEnabled) dsFlags |= FRCBananaSim::Bridge::Shared::kDsEnabled;
+            if (vrHudData.dsAutonomous) dsFlags |= FRCBananaSim::Bridge::Shared::kDsAutonomous;
+            if (vrHudData.dsTest) dsFlags |= FRCBananaSim::Bridge::Shared::kDsTest;
+            if (vrHudData.dsEStopped) dsFlags |= FRCBananaSim::Bridge::Shared::kDsEStop;
+            if (vrHudData.dsAttached) dsFlags |= FRCBananaSim::Bridge::Shared::kDsAttached;
+            if (vrHudData.dsMatchTimeS >= 0.0) dsFlags |= FRCBananaSim::Bridge::Shared::kDsMatchTimeValid;
+            if (vrHudData.dsFmsAttached) dsFlags |= FRCBananaSim::Bridge::Shared::kDsFmsAttached;
+            if (!vrHudData.gameSpecificMessage.empty()) dsFlags |= FRCBananaSim::Bridge::Shared::kDsGameDataValid;
+            pkt.dsFlags = dsFlags;
+            pkt.matchTimeS = vrHudData.dsMatchTimeS;
+            pkt.matchElapsedS = vrHudData.matchElapsedS;
+            pkt.blueScore = vrHudData.blueScore;
+            pkt.redScore = vrHudData.redScore;
+            pkt.batteryVoltage = static_cast<float>(vrHudData.batteryVoltage);
+            pkt.busCurrentA = static_cast<float>(vrHudData.busCurrentA);
+            pkt.matchRunning = vrHudData.matchRunning ? 1 : 0;
+            pkt.brownedOut = vrHudData.brownedOut ? 1 : 0;
+            {
+                const size_t nPhase = std::min(vrHudData.matchPhase.size(), sizeof(pkt.matchPhase) - 1);
+                std::memcpy(pkt.matchPhase, vrHudData.matchPhase.data(), nPhase);
+                pkt.matchPhase[nPhase] = '\0';
+                const size_t nMsg = std::min(vrHudData.gameSpecificMessage.size(), sizeof(pkt.gameSpecificMessage) - 1);
+                std::memcpy(pkt.gameSpecificMessage, vrHudData.gameSpecificMessage.data(), nMsg);
+                pkt.gameSpecificMessage[nMsg] = '\0';
+            }
+
+            if (world.HasFieldManifest())
+            {
+                const auto& fm = world.GetFieldManifest();
+                auto* mc = world.GetMatchController();
+                const double t = mc ? mc->MatchElapsedS() : 0.0;
+                for (size_t li = 0; li < fm.indicatorLights.size() && li < 64; ++li)
+                {
+                    if (!mc || mc->Scoring().IndicatorLit(fm.indicatorLights[li], t))
+                        pkt.indicatorLitMask |= (1ULL << li);
+                }
+            }
+
+            // Stream every cataloged scene entity (field GLB, all robot mechanism links, and game pieces)
+            for (size_t idx = 0; idx < vrStreamEntityOrder.size()
+                 && pkt.entities.size() < FRCBananaSim::VR::Net::kMaxDeltaEntities; ++idx)
+            {
+                const Entity e = vrStreamEntityOrder[idx];
+                auto* wt = scene.GetComponent<WorldTransformComponent>(e);
+                auto* mc = scene.GetComponent<MeshComponent>(e);
+                if (!wt || !mc || mc->alpha <= 0.001f) continue;
+                FRCBananaSim::VR::Net::PackedEntityPose p{};
+                p.entityId = static_cast<uint16_t>(idx);
+                p.kind = (mc->shape == PrimitiveShape::GlbMesh && mc->assetScopeKey == "field") ? 2 : 0;
+                p.flags = 1;
+                p.pos[0] = wt->worldPosition.x; p.pos[1] = wt->worldPosition.y; p.pos[2] = wt->worldPosition.z;
+                p.quat[0] = wt->worldRotation.w; p.quat[1] = wt->worldRotation.x;
+                p.quat[2] = wt->worldRotation.y; p.quat[3] = wt->worldRotation.z;
+                pkt.entities.push_back(p);
+            }
+            // Append any dynamically spawned free pieces added after manifest creation
+            uint16_t dynId = static_cast<uint16_t>(vrStreamEntityOrder.size());
+            for (Entity pe : world.GetFreePieceEntities())
+            {
+                if (pkt.entities.size() >= FRCBananaSim::VR::Net::kMaxDeltaEntities) break;
+                if (vrStreamEntityIds.count(pe)) continue;
+                if (auto* wt = scene.GetComponent<WorldTransformComponent>(pe))
+                {
+                    FRCBananaSim::VR::Net::PackedEntityPose p{};
+                    p.entityId = dynId++;
+                    p.kind = 1;
+                    p.flags = 1;
+                    p.pos[0] = wt->worldPosition.x; p.pos[1] = wt->worldPosition.y; p.pos[2] = wt->worldPosition.z;
+                    p.quat[0] = wt->worldRotation.w; p.quat[1] = wt->worldRotation.x;
+                    p.quat[2] = wt->worldRotation.y; p.quat[3] = wt->worldRotation.z;
+                    pkt.entities.push_back(p);
+                }
+            }
+            vrHostServer.BroadcastWorldDelta(pkt);
         }
 
         // B2. Limelight Vision (3 modes: FastAnalytical | HybridRaycast | VisionOnly)
@@ -2666,11 +3288,23 @@ int main(int argc, char* argv[])
                 renderer.GetRenderSettings().smartPbr.renderBumpersOnGlb);
         }
 
-        // F. Read-Only Telemetry & Sim Tools HUD
+        // F. Dual-Mode VR PC Monitor UI + Read-Only Telemetry & Sim Tools HUD
+        const bool vrSoloCleanSpectator = vrOrHostActive
+            && (vrHudData.vrMode == FRCBananaSim::VR::VrPresentationMode::SoloFullHud);
+        if (vrSoloCleanSpectator)
+        {
+            FRCBananaSim::Renderer::UI::DrawPcMatchSpectatorBar(vrHudData, vrHudActions);
+        }
+        else if (vrOrHostActive)
+        {
+            FRCBananaSim::Renderer::UI::DrawPcCoachStationPanel(vrHudData, vrHudActions);
+        }
+
+        const bool drawFullTestStationWindow = !vrSoloCleanSpectator || vrHudData.showFullPcPanelsInSolo;
         ImGui::SetNextWindowPos(ImVec2(12.0f, 32.0f), ImGuiCond_FirstUseEver);
         ImGui::SetNextWindowSize(ImVec2(560.0f, 800.0f), ImGuiCond_FirstUseEver);
 
-        if (ImGui::Begin(("FRCBananaSim — " + robotDisplayName +
+        if (drawFullTestStationWindow && ImGui::Begin(("FRCBananaSim — " + robotDisplayName +
                 " HALSim Test Station").c_str()))
         {
             // HALSim Bridge & DriverStation Status (Read-Only)
@@ -3850,10 +4484,20 @@ int main(int argc, char* argv[])
                     ImGui::EndTabItem();
                 }
 
+                if (ImGui::BeginTabItem("VR & Quest"))
+                {
+                    FRCBananaSim::Renderer::UI::DrawVrControlTab(vrHudData, vrHudActions);
+                    ImGui::EndTabItem();
+                }
+
                 ImGui::EndTabBar();
             }
+            ImGui::End();
         }
-        ImGui::End();
+        else if (drawFullTestStationWindow)
+        {
+            ImGui::End();
+        }
         if (frameProf)
         {
             profStats.renderImGuiBuildNs += static_cast<uint64_t>(
@@ -3901,6 +4545,9 @@ int main(int argc, char* argv[])
     }
 
     // 14. Clean Teardown
+    vrHostServer.Stop();
+    vrHudSurface.Shutdown();
+    vrSession.Shutdown();
     if (profilerWindow.IsOpen())
     {
         profilerWindow.Close(renderer.GetWindow());

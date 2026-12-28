@@ -3671,8 +3671,13 @@ namespace FRCBananaSim::Playground
             RobotRollerVisual rv;
             rv.visualEntity = b.visualEntity;
             rv.driverEntity = b.driverEntity;
+            rv.rollerEntity = b.rollerEntity;
             rv.baseLocalRot = b.baseLocalRot;
             rv.spinAxisLocal = b.spinAxisLocal;
+            rv.baseLocalScale = b.baseLocalScale;
+            rv.baseRadiusM = b.baseRadiusM;
+            rv.maxDiameterExpansionM = b.maxDiameterExpansionM;
+            rv.expansionRefRpm = b.expansionRefRpm;
             rv.speedRatio = b.speedRatio;
             rv.inverted = b.inverted;
             robotRollerVisuals.push_back(rv);
@@ -4765,7 +4770,7 @@ namespace FRCBananaSim::Playground
             robotCameraFollowInitialized = false;
         }
 
-        // 5. Visual-only roller spin sync (driven from real FlywheelComponent::angularPositionRad)
+        // 5. Visual-only roller spin & centrifugal expansion sync (driven from real FlywheelComponent)
         for (const auto& rv : robotRollerVisuals)
         {
             if (rv.visualEntity == invalidEntity || rv.driverEntity == invalidEntity) continue;
@@ -4773,8 +4778,21 @@ namespace FRCBananaSim::Playground
             auto* t = scene.GetComponent<TransformComponent>(rv.visualEntity);
             if (!fw || !t) continue;
 
-            float spinRad = static_cast<float>(fw->angularPositionRad * rv.speedRatio * (rv.inverted ? -1.0 : 1.0));
+            const double dirScale = rv.speedRatio * (rv.inverted ? -1.0 : 1.0);
+            float spinRad = static_cast<float>(fw->angularPositionRad * dirScale);
             t->rotation = glm::angleAxis(spinRad, rv.spinAxisLocal) * rv.baseLocalRot;
+
+            if (rv.maxDiameterExpansionM > 1e-6 && rv.baseRadiusM > 1e-6)
+            {
+                const double effR = Robot::Mechanisms::Components::RollerComponent::ComputeEffectiveRadiusM(
+                    rv.baseRadiusM, rv.maxDiameterExpansionM, rv.expansionRefRpm,
+                    fw->angularVelocityRadPerSec * dirScale);
+                const float radialScale = static_cast<float>(effR / rv.baseRadiusM);
+                t->scale = glm::vec3(
+                    rv.baseLocalScale.x * radialScale,
+                    rv.baseLocalScale.y,
+                    rv.baseLocalScale.z * radialScale);
+            }
         }
 
         // 6. Send outputs only to the active transport.
@@ -6283,7 +6301,22 @@ namespace FRCBananaSim::Playground
                 glm::vec3 localAxis = glm::length(roller->axisLocal) > 1e-4f ? glm::normalize(roller->axisLocal) : glm::vec3(1.0f, 0.0f, 0.0f);
                 glm::vec3 worldAxis = glm::normalize(linkBasePose.rotation * localAxis);
 
-                float radius = static_cast<float>(roller->radiusM > 0.001 ? roller->radiusM : 0.0508);
+                double baseRadius = roller->radiusM > 0.001 ? roller->radiusM : 0.0508;
+                double liveRadius = baseRadius;
+                if (roller->maxDiameterExpansionM > 1e-6)
+                {
+                    double omegaW = roller->angularVelocityRadPerSec;
+                    if (roller->driverEntity != invalidEntity && activeScene->IsEntityValid(roller->driverEntity))
+                    {
+                        if (const auto* fw = activeScene->GetComponent<FlywheelComponent>(roller->driverEntity))
+                        {
+                            omegaW = fw->angularVelocityRadPerSec * roller->speedRatio * (roller->inverted ? -1.0 : 1.0);
+                        }
+                    }
+                    liveRadius = RollerComponent::ComputeEffectiveRadiusM(
+                        baseRadius, roller->maxDiameterExpansionM, roller->expansionRefRpm, omegaW);
+                }
+                float radius = static_cast<float>(liveRadius);
                 float halfLength = static_cast<float>(0.5 * (roller->lengthM > 0.001 ? roller->lengthM : 0.460));
 
                 glm::vec3 uY(0.0f, 1.0f, 0.0f);

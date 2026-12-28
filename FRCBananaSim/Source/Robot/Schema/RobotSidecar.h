@@ -196,6 +196,8 @@ namespace FRCBananaSim::Robot::Schema
         double drumRadiusM = 0.0;            ///< Pitch radius for linear spool/sprocket (elevators)
         double rollerRadiusM = 0.0;          ///< Declared single-roller radius; see ResolveDeclaredRollers
         double rollerLengthM = 0.0;          ///< Declared single-roller length; see ResolveDeclaredRollers
+        double maxDiameterExpansionM = 0.0;  ///< Max centrifugal diameter growth (m) for declared roller at >= expansionRefRpm
+        double expansionRefRpm = 0.0;        ///< Roller shaft RPM where declared roller reaches maxDiameterExpansionM
         double flywheelInertiaKgm2 = 0.0;    ///< Flywheel rotor mass moment of inertia (flywheels)
         glm::dvec3 spinAxis = { 0.0, 1.0, 0.0 }; ///< Local spin axis (flywheels)
         std::string visualLink;              ///< Visual mesh entity name to rotate with flywheel
@@ -434,6 +436,9 @@ namespace FRCBananaSim::Robot::Schema
         glm::dvec3 mountOffsetM = { 0.0, 0.0, 0.0 };
         double radiusM = 0.0508;
         double lengthM = 0.3000;
+        double maxDiameterExpansionM = 0.0;  ///< Max centrifugal diameter growth (m) at >= expansionRefRpm (0 = disabled)
+        double expansionRefRpm = 0.0;        ///< Roller shaft RPM where maxDiameterExpansionM is reached (0 = default 1500 RPM)
+        double coreRadiusM = 0.0;            ///< Solid inner hub/core radius (m) for compliant rollers (0 = auto)
         std::string surface = "silicone_green";
         bool rigid = false;
         double complianceK = 25000.0;

@@ -293,6 +293,14 @@ namespace FRCBananaSim::Robot::Schema
                         m["flywheelInertia_kgm2"] = mech.flywheelInertiaKgm2;
                         m["rollerRadius_m"] = mech.rollerRadiusM;
                         m["rollerLength_m"] = mech.rollerLengthM;
+                        if (mech.maxDiameterExpansionM > 1e-6)
+                        {
+                            m["maxDiameterExpansion_m"] = mech.maxDiameterExpansionM;
+                        }
+                        if (mech.expansionRefRpm > 1e-3)
+                        {
+                            m["expansionRefRpm"] = mech.expansionRefRpm;
+                        }
                         m["spinAxis"] = { mech.spinAxis.x, mech.spinAxis.y, mech.spinAxis.z };
                         if (!mech.visualLink.empty())
                         {
@@ -702,6 +710,18 @@ namespace FRCBananaSim::Robot::Schema
                 }
                 rJson["radius_m"] = r.radiusM;
                 rJson["length_m"] = r.lengthM;
+                if (r.maxDiameterExpansionM > 1e-6)
+                {
+                    rJson["maxDiameterExpansion_m"] = r.maxDiameterExpansionM;
+                }
+                if (r.expansionRefRpm > 1e-3)
+                {
+                    rJson["expansionRefRpm"] = r.expansionRefRpm;
+                }
+                if (r.coreRadiusM > 1e-6)
+                {
+                    rJson["coreRadius_m"] = r.coreRadiusM;
+                }
                 rJson["surface"] = r.surface;
                 rJson["rigid"] = r.rigid;
                 rJson["complianceK"] = r.complianceK;

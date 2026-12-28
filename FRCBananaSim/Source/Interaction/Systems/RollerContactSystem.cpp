@@ -50,12 +50,28 @@ namespace FRCBananaSim::Interaction::Systems
         RollerSpec spec;
         RollerKinematics kin;
         glm::dvec3 axisD{ 0.0, 0.0, 1.0 };
+        double baseRadiusM = 0.0508;
+        double maxDiameterExpansionM = 0.0;
+        double expansionRefRpm = 1500.0;
+        double coreRadiusM = 0.0;
         double velMagMps = 0.0;
         double halfLengthM = 0.05;
         double toFlywheelScale = 1.0;
         JPH::BodyID parentBodyID;
         JPH::BodyID reactionBodyID;
         FlywheelComponent* fw = nullptr;
+    };
+
+    struct SubstepMotorDrive
+    {
+        bool active = false;
+        double jMech = 1e-4;
+        double toFlywheelScale = 1.0;
+        double stallTorqueCmdNm = 0.0;
+        double electricalDamping = 0.0;
+        double statorTorqueLimitNm = 1e12;
+        double coulombFrictionNm = 0.0;
+        double viscousDampingNms = 0.0;
     };
 
     struct ArcSpanSegment
@@ -127,7 +143,7 @@ namespace FRCBananaSim::Interaction::Systems
         size_t rollerIdx = 0;
         double omegaW = 0.0;
         double invInertia = 0.0;
-        double motorTorqueApprox = 0.0;
+        SubstepMotorDrive motorDrive;
         double loadTorqueAccum = 0.0;
         glm::dvec3 reactionImpulseAccum{ 0.0 };
         glm::dvec3 reactionContactSum{ 0.0 };
@@ -147,7 +163,7 @@ namespace FRCBananaSim::Interaction::Systems
         size_t rollerIdx = 0;
         double omegaW = 0.0;
         double invInertia = 0.0;
-        double motorTorqueApprox = 0.0;
+        SubstepMotorDrive motorDrive;
         double loadTorqueSum = 0.0;
         glm::dvec3 reactionForceSum{ 0.0 };
         glm::dvec3 reactionContactSum{ 0.0 };
@@ -478,6 +494,166 @@ namespace FRCBananaSim::Interaction::Systems
             }
             return track.segments.empty() ? nullptr : &track.segments[0];
         }
+
+        SubstepMotorDrive BuildSubstepMotorDrive(const FlywheelComponent* fw, double toFlywheelScale)
+        {
+            SubstepMotorDrive d;
+            if (!fw) return d;
+            d.active = true;
+            d.toFlywheelScale = (std::abs(toFlywheelScale) > 1e-6) ? toFlywheelScale : 1.0;
+
+            const uint32_t mc = std::max<uint32_t>(1u, fw->motorCount);
+            const double nf = static_cast<double>(mc);
+            const double G = fw->motorModel.GetGearRatio();
+            const double effI = (fw->totalRotationalInertiaKgm2 > 1e-6)
+                ? fw->totalRotationalInertiaKgm2
+                : std::max(1e-4, fw->flywheelInertiaKgm2 + fw->motorModel.GetRotorInertia() * nf * G * G);
+            d.jMech = std::max(1e-6, effI);
+
+            const double vApplied = fw->commandedVoltage;
+            const double vNom = std::max(1e-3, fw->motorModel.GetNominalVoltage());
+            const double eta = fw->motorModel.GetGearboxEfficiency();
+            const double kt = fw->motorModel.GetTorqueConstantKt();
+            const double ke = fw->motorModel.GetBackEmfConstantKe();
+            const double res = std::max(1e-6, fw->motorModel.GetResistance());
+
+            d.stallTorqueCmdNm = G * eta * (fw->motorModel.GetStallTorque() * nf) * (vApplied / vNom);
+            const bool dActive = (fw->brakeMode || std::abs(vApplied) > 1e-3);
+            d.electricalDamping = dActive ? ((kt * ke * G * G * eta * nf) / res) : 0.0;
+            d.statorTorqueLimitNm = std::isfinite(fw->statorCurrentLimitA)
+                ? (G * eta * kt * std::max(0.0, fw->statorCurrentLimitA))
+                : 1e12;
+            d.coulombFrictionNm = std::max(0.0, fw->coulombFrictionNm);
+            d.viscousDampingNms = std::max(0.0, fw->viscousDampingNms);
+            return d;
+        }
+
+        double StepSubstepRollerOmega(const SubstepMotorDrive& d, double omegaW, double loadTorqueRollerNm, double h)
+        {
+            if (!d.active) return omegaW;
+            double omegaMech = omegaW / d.toFlywheelScale;
+            const double loadTauMech = loadTorqueRollerNm * d.toFlywheelScale;
+
+            double stallCmd = d.stallTorqueCmdNm;
+            double dElec = d.electricalDamping;
+            const double natural = stallCmd - dElec * omegaMech;
+            if (std::abs(natural) > d.statorTorqueLimitNm)
+            {
+                stallCmd = std::clamp(natural, -d.statorTorqueLimitNm, d.statorTorqueLimitNm);
+                dElec = 0.0;
+            }
+
+            const double elecDenom = 1.0 + ((dElec * h) / d.jMech);
+            const double tauMotor = (stallCmd - (dElec * omegaMech)) / elecDenom;
+            const double viscDenom = 1.0 + ((d.viscousDampingNms * h) / d.jMech);
+            omegaMech = (omegaMech + ((tauMotor - loadTauMech) * h / d.jMech)) / viscDenom;
+
+            if (d.coulombFrictionNm > 1e-7)
+            {
+                const double dvCoul = (d.coulombFrictionNm * h) / d.jMech;
+                if (std::abs(omegaMech) <= dvCoul)
+                    omegaMech = 0.0;
+                else
+                    omegaMech -= (omegaMech > 0.0 ? 1.0 : -1.0) * dvCoul;
+            }
+            return omegaMech * d.toFlywheelScale;
+        }
+
+        bool EnforceRollerCoreGuard(
+            const ActiveRoller& ar,
+            double rEff,
+            double rBall,
+            double mBall,
+            double IBall,
+            double muEff,
+            double eEff,
+            double invInertiaRoller,
+            double h,
+            const glm::dvec3& rCenter,
+            const glm::dvec3& pPrev,
+            glm::dvec3& p3d,
+            glm::dvec3& v3d,
+            glm::dvec3& w3d,
+            double& omegaW,
+            double& outTotalPenM,
+            double& outLoadTauDelta,
+            glm::dvec3& outReactForce,
+            glm::dvec3& outReactPoint)
+        {
+            const glm::dvec3 d0 = p3d - rCenter;
+            const double s = glm::dot(d0, ar.axisD);
+            if (std::abs(s) > ar.halfLengthM) return false;
+
+            const glm::dvec3 axisPt = rCenter + ar.axisD * s;
+            const glm::dvec3 dPerp = p3d - axisPt;
+            const double dist = glm::length(dPerp);
+
+            const double coreRadius = ar.spec.isRigidWheel ? rEff : ar.coreRadiusM;
+            const double minCoreDist = ar.spec.isRigidWheel
+                ? (rEff + 0.15 * rBall)
+                : (coreRadius + 0.25 * rBall);
+            if (dist >= minCoreDist) return false;
+
+            glm::dvec3 nCore;
+            if (dist > 1e-7)
+            {
+                nCore = dPerp / dist;
+            }
+            else
+            {
+                const glm::dvec3 prevOff = pPrev - axisPt;
+                const glm::dvec3 prevPerp = prevOff - ar.axisD * glm::dot(prevOff, ar.axisD);
+                const double prevLen = glm::length(prevPerp);
+                if (prevLen > 1e-7)
+                {
+                    nCore = prevPerp / prevLen;
+                }
+                else
+                {
+                    const glm::dvec3 arb = std::abs(ar.axisD.y) < 0.9 ? glm::dvec3(0.0, 1.0, 0.0) : glm::dvec3(0.0, 0.0, 1.0);
+                    nCore = glm::normalize(glm::cross(ar.axisD, arb));
+                }
+            }
+
+            const double corePen = minCoreDist - dist;
+            const double contactR = ar.spec.isRigidWheel ? rEff : coreRadius;
+            p3d = axisPt + nCore * minCoreDist;
+            outTotalPenM = std::max(0.0, (rEff + rBall) - minCoreDist + corePen);
+            outLoadTauDelta = 0.0;
+            outReactForce = glm::dvec3(0.0);
+            outReactPoint = axisPt + nCore * contactR;
+
+            const glm::dvec3 rVel(ar.kin.linearVelocity);
+            const double vn = glm::dot(v3d - rVel, nCore);
+            if (vn < 0.0)
+            {
+                const double dvN = -(1.0 + eEff) * vn;
+                const glm::dvec3 jN = nCore * (mBall * dvN);
+                v3d += nCore * dvN;
+
+                const glm::dvec3 vRollerSurf = rVel + glm::cross(ar.axisD * omegaW, nCore * contactR);
+                const glm::dvec3 vBallSurf = v3d + glm::cross(w3d, -nCore * rBall);
+                const glm::dvec3 vSlip = vRollerSurf - vBallSurf;
+                const glm::dvec3 vSlipTan = vSlip - nCore * glm::dot(vSlip, nCore);
+                const double slipSpeed = glm::length(vSlipTan);
+                glm::dvec3 jT(0.0);
+                if (slipSpeed > 1e-5)
+                {
+                    const double maxJT = muEff * (mBall * dvN);
+                    const double invEffMassTan = (1.0 / mBall) + (rBall * rBall / IBall) + (contactR * contactR * invInertiaRoller);
+                    const double effMassTan = 1.0 / invEffMassTan;
+                    const double jTMag = std::min(maxJT, effMassTan * slipSpeed);
+                    jT = (vSlipTan / slipSpeed) * jTMag;
+                    v3d += jT / mBall;
+                    w3d += glm::cross(-nCore * rBall, jT) / IBall;
+                    const double coreLoadTau = glm::dot(glm::cross(nCore * contactR, jT), ar.axisD) / h;
+                    outLoadTauDelta = coreLoadTau;
+                    omegaW -= coreLoadTau * invInertiaRoller * h;
+                }
+                outReactForce = -(jN + jT) / h;
+            }
+            return true;
+        }
     }
 
     void RollerContactSystem::NotifyPieceLayoutChanged(Core::ECS::Core::Scene& scene)
@@ -710,7 +886,7 @@ namespace FRCBananaSim::Interaction::Systems
         auto& arcPrimitives = scratch.arcPrimitives;
         arcPrimitives.clear();
 
-        auto collectRoller = [&](Core::ECS::Core::Entity /*rEntity*/, const RollerComponent& roller)
+        auto collectRoller = [&](Core::ECS::Core::Entity /*rEntity*/, RollerComponent& roller)
         {
             if (glm::length(roller.axisLocal) < 1e-4f || roller.radiusM <= 0.0 || roller.lengthM <= 0.0)
                 return; // invalid explicit roller; assembler validation reports it
@@ -736,8 +912,23 @@ namespace FRCBananaSim::Interaction::Systems
             const glm::vec3 worldCenter = lk.pos + (lk.rot * roller.centerLocalM);
 
             ActiveRoller ar;
-            ar.spec.radiusM = roller.radiusM;
+            ar.toFlywheelScale = roller.speedRatio * (roller.inverted ? -1.0 : 1.0);
+            const double baseAngularVelocity = fw ? fw->angularVelocityRadPerSec : roller.angularVelocityRadPerSec;
+            const double rollerOmega = baseAngularVelocity * ar.toFlywheelScale;
+            const double effRadiusM = RollerComponent::ComputeEffectiveRadiusM(
+                roller.radiusM, roller.maxDiameterExpansionM, roller.expansionRefRpm, rollerOmega);
+            roller.effectiveRadiusM = effRadiusM;
+            roller.angularVelocityRadPerSec = rollerOmega;
+
+            ar.baseRadiusM = roller.radiusM;
+            ar.maxDiameterExpansionM = roller.maxDiameterExpansionM;
+            ar.expansionRefRpm = roller.expansionRefRpm;
+            ar.coreRadiusM = RollerComponent::ComputeEffectiveCoreRadiusM(
+                roller.radiusM, roller.coreRadiusM, roller.rigid);
+
+            ar.spec.radiusM = effRadiusM;
             ar.spec.lengthM = roller.lengthM;
+            ar.spec.coreRadiusM = ar.coreRadiusM;
             ar.spec.complianceK = roller.complianceK;
             ar.spec.restitutionE = roller.restitutionE;
             ar.spec.frictionMu = roller.frictionMu;
@@ -749,9 +940,7 @@ namespace FRCBananaSim::Interaction::Systems
             ar.kin.axis = glm::normalize(lk.rot * localAxis);
             ar.axisD = glm::dvec3(ar.kin.axis);
             ar.halfLengthM = 0.5 * std::max(0.01, roller.lengthM);
-            ar.toFlywheelScale = roller.speedRatio * (roller.inverted ? -1.0 : 1.0);
-            const double baseAngularVelocity = fw ? fw->angularVelocityRadPerSec : roller.angularVelocityRadPerSec;
-            ar.kin.angularVelocityRadS = baseAngularVelocity * ar.toFlywheelScale;
+            ar.kin.angularVelocityRadS = rollerOmega;
             ar.kin.linearVelocity = lk.linVel + glm::cross(lk.angVel, worldCenter - lk.comPos);
             ar.velMagMps = glm::length(glm::dvec3(ar.kin.linearVelocity));
             ar.parentBodyID = lk.bodyID;
@@ -794,7 +983,7 @@ namespace FRCBananaSim::Interaction::Systems
         // using cached entity sublists when ownedEntities is populated (avoids scanning 400+ ball colliders).
         if (robot.ownedEntities.empty())
         {
-            scene.Each<RollerComponent>([&](Core::ECS::Core::Entity rEntity, const RollerComponent& roller)
+            scene.Each<RollerComponent>([&](Core::ECS::Core::Entity rEntity, RollerComponent& roller)
             {
                 collectRoller(rEntity, roller);
             });
@@ -840,7 +1029,7 @@ namespace FRCBananaSim::Interaction::Systems
 
             for (auto rEntity : scratch.cachedRollerEntities)
             {
-                if (const auto* roller = scene.GetComponent<RollerComponent>(rEntity))
+                if (auto* roller = scene.GetComponent<RollerComponent>(rEntity))
                 {
                     collectRoller(rEntity, *roller);
                 }
@@ -868,7 +1057,8 @@ namespace FRCBananaSim::Interaction::Systems
         glm::vec3 roiMin(1e30f), roiMax(-1e30f);
         for (const auto& r : activeRollers)
         {
-            const float reach = static_cast<float>(r.spec.radiusM + 0.5 * r.spec.lengthM) + 0.75f;
+            const double maxR = r.baseRadiusM + 0.5 * r.maxDiameterExpansionM;
+            const float reach = static_cast<float>(maxR + 0.5 * r.spec.lengthM) + 0.75f;
             const glm::vec3 ext(reach);
             roiMin = glm::min(roiMin, r.kin.center - ext);
             roiMax = glm::max(roiMax, r.kin.center + ext);
@@ -1127,19 +1317,16 @@ namespace FRCBananaSim::Interaction::Systems
                 double halfL = 0.5 * std::max(0.01, r.spec.lengthM);
                 double sClamped = std::clamp(sAx, -halfL, halfL);
                 double distR = glm::length(ballPos0 - (rc + ra * sClamped));
-                if (distR > r.spec.radiusM + rBall + sweepReach) continue;
+                const double maxRollerR = r.baseRadiusM + 0.5 * r.maxDiameterExpansionM;
+                if (distR > maxRollerR + rBall + sweepReach) continue;
 
                 PairedRollerState pr;
                 pr.rollerIdx = rIdx;
                 pr.omegaW = r.kin.angularVelocityRadS;
-                if (r.fw)
+                pr.motorDrive = BuildSubstepMotorDrive(r.fw, r.toFlywheelScale);
+                if (pr.motorDrive.active)
                 {
-                    double effI = r.fw->totalRotationalInertiaKgm2 > 1e-6
-                        ? r.fw->totalRotationalInertiaKgm2
-                        : std::max(1e-4, r.fw->flywheelInertiaKgm2);
-                    const double ratioAbs = std::max(1e-4, std::abs(r.toFlywheelScale));
-                    pr.invInertia = 1.0 / std::max(1e-6, effI / (ratioAbs * ratioAbs));
-                    pr.motorTorqueApprox = r.fw->motorTorqueNm * r.toFlywheelScale;
+                    pr.invInertia = (pr.motorDrive.toFlywheelScale * pr.motorDrive.toFlywheelScale) / pr.motorDrive.jMech;
                 }
                 paired.push_back(pr);
                 rollerHandled[pIdx * numRollers + rIdx] = 1;
@@ -1172,6 +1359,7 @@ namespace FRCBananaSim::Interaction::Systems
 
             for (int k = 0; k < kSubSteps; ++k)
             {
+                const glm::dvec3 pPrev = p3d;
                 glm::dvec3 forceSum(0.0);
                 glm::dvec3 torqueSum(0.0);
 
@@ -1179,6 +1367,10 @@ namespace FRCBananaSim::Interaction::Systems
                 for (auto& pr : paired)
                 {
                     const auto& r = activeRollers[pr.rollerIdx];
+                    const double rEff = (r.maxDiameterExpansionM > 1e-6)
+                        ? RollerComponent::ComputeEffectiveRadiusM(
+                            r.baseRadiusM, r.maxDiameterExpansionM, r.expansionRefRpm, pr.omegaW)
+                        : r.spec.radiusM;
                     glm::dvec3 rc(r.kin.center);
                     glm::dvec3 ra(r.kin.axis);
                     glm::dvec3 rVel(r.kin.linearVelocity);
@@ -1188,10 +1380,10 @@ namespace FRCBananaSim::Interaction::Systems
                     glm::dvec3 closestAxisPt = rc + ra * sClamped;
                     glm::dvec3 dW = p3d - closestAxisPt;
                     double distW = glm::length(dW);
-                    double deltaW = (r.spec.radiusM + rBall) - distW;
+                    double deltaW = (rEff + rBall) - distW;
                     if (deltaW <= 1e-7)
                     {
-                        pr.omegaW += pr.motorTorqueApprox * pr.invInertia * h;
+                        pr.omegaW = StepSubstepRollerOmega(pr.motorDrive, pr.omegaW, 0.0, h);
                         continue;
                     }
 
@@ -1203,7 +1395,7 @@ namespace FRCBananaSim::Interaction::Systems
                     double eEff = r.spec.isRigidWheel
                         ? ballSpec.restitutionE
                         : std::min(ballSpec.restitutionE, r.spec.restitutionE);
-                    double vApp = std::max(std::abs(pr.omegaW * r.spec.radiusM), 0.50);
+                    double vApp = std::max(std::abs(pr.omegaW * rEff), 0.50);
                     double fn = RollerBallContactModel::CalculateHuntCrossleyNormalForce(
                         deltaW, compRate, kEff, eEff, vApp);
                     const double deltaDensify = (r.spec.isRigidWheel ? 0.55 : 0.68) * rBall;
@@ -1215,7 +1407,7 @@ namespace FRCBananaSim::Interaction::Systems
                             deltaW, deltaDensify, std::max(0.004, 0.30 * rBall), kEff, dampingTerm);
                     }
 
-                    glm::dvec3 vWheelSurf = rVel + glm::cross(ra * pr.omegaW, nW * r.spec.radiusM);
+                    glm::dvec3 vWheelSurf = rVel + glm::cross(ra * pr.omegaW, nW * rEff);
                     glm::dvec3 vBallSurf = v3d + glm::cross(w3d, -nW * rBall);
                     glm::dvec3 vSlip = vWheelSurf - vBallSurf;
                     glm::dvec3 vSlipTan = vSlip - nW * glm::dot(vSlip, nW);
@@ -1228,7 +1420,7 @@ namespace FRCBananaSim::Interaction::Systems
                     double ftMag = 0.0;
                     if (slipSpeed > 1e-5 && fn > 1e-6)
                     {
-                        const double invEffMassTan = (1.0 / mBall) + (rBall * rBall / IBall) + (r.spec.radiusM * r.spec.radiusM * pr.invInertia);
+                        const double invEffMassTan = (1.0 / mBall) + (rBall * rBall / IBall) + (rEff * rEff * pr.invInertia);
                         const double ftStickMax = slipSpeed / (invEffMassTan * h);
                         ftMag = std::min(muEff * fn * std::tanh(slipSpeed / 0.05), ftStickMax);
                         ft = (vSlipTan / slipSpeed) * ftMag;
@@ -1238,7 +1430,7 @@ namespace FRCBananaSim::Interaction::Systems
                     forceSum += fRoller;
                     torqueSum += glm::cross(-nW * rBall, ft);
 
-                    double loadTorque = glm::dot(glm::cross(nW * r.spec.radiusM, ft), ra);
+                    double loadTorque = glm::dot(glm::cross(nW * rEff, ft), ra);
                     pr.loadTorqueAccum += loadTorque / static_cast<double>(kSubSteps);
                     pr.reactionImpulseAccum -= fRoller * h;
                     {
@@ -1249,10 +1441,10 @@ namespace FRCBananaSim::Interaction::Systems
                         // the nose down into a ball pile.
                         const double wgt = glm::length(fRoller) * h;
                         pr.reactionContactSum +=
-                            (closestAxisPt + nW * r.spec.radiusM) * wgt;
+                            (closestAxisPt + nW * rEff) * wgt;
                         pr.reactionContactWeight += wgt;
                     }
-                    pr.omegaW += (pr.motorTorqueApprox - loadTorque) * pr.invInertia * h;
+                    pr.omegaW = StepSubstepRollerOmega(pr.motorDrive, pr.omegaW, loadTorque, h);
 
                     maxDeltaM = std::max(maxDeltaM, deltaW);
                     avgNormalForceN += fn / static_cast<double>(kSubSteps);
@@ -1422,6 +1614,38 @@ namespace FRCBananaSim::Interaction::Systems
                 v3d += (g3d + forceSum / mBall) * h;
                 p3d += v3d * h;
                 w3d += (torqueSum / IBall) * h;
+
+                // Impenetrable solid roller/hub core guard inside paired channel substeps
+                for (auto& pr : paired)
+                {
+                    const auto& r = activeRollers[pr.rollerIdx];
+                    const double rEff = (r.maxDiameterExpansionM > 1e-6)
+                        ? RollerComponent::ComputeEffectiveRadiusM(
+                            r.baseRadiusM, r.maxDiameterExpansionM, r.expansionRefRpm, pr.omegaW)
+                        : r.spec.radiusM;
+                    const double rMu = r.spec.frictionMu > 0.01 ? r.spec.frictionMu : 0.70;
+                    const double bMu = ballSpec.surfaceFriction > 0.01 ? ballSpec.surfaceFriction : 0.65;
+                    const double muEff = (r.spec.isPairResolvedFriction && bMu >= 0.50) ? rMu : std::min(rMu, bMu);
+                    const double eEff = r.spec.isRigidWheel
+                        ? ballSpec.restitutionE
+                        : std::min(ballSpec.restitutionE, r.spec.restitutionE);
+
+                    double totalPenM = 0.0, coreLoadTau = 0.0;
+                    glm::dvec3 coreReactForce(0.0), coreReactPt(0.0);
+                    if (EnforceRollerCoreGuard(
+                            r, rEff, rBall, mBall, IBall, muEff, eEff, pr.invInertia, h,
+                            glm::dvec3(r.kin.center), pPrev, p3d, v3d, w3d, pr.omegaW,
+                            totalPenM, coreLoadTau, coreReactForce, coreReactPt))
+                    {
+                        touchedArcThisTick = true;
+                        maxDeltaM = std::max(maxDeltaM, totalPenM);
+                        pr.loadTorqueAccum += coreLoadTau / static_cast<double>(kSubSteps);
+                        pr.reactionImpulseAccum += coreReactForce * h;
+                        const double wgt = glm::length(coreReactForce) * h;
+                        pr.reactionContactSum += coreReactPt * wgt;
+                        pr.reactionContactWeight += wgt;
+                    }
+                }
             }
 
             if (!touchedArcThisTick && maxDeltaM <= 1e-7)
@@ -1564,21 +1788,19 @@ namespace FRCBananaSim::Interaction::Systems
 
                 const double sClamped = std::clamp(axialDist, -ar.halfLengthM, ar.halfLengthM);
                 const glm::dvec3 dVec = p0 - (rc + ra * sClamped);
-                const double rReach = ar.spec.radiusM + rBall + (vRelMag + vRollerSurfMax) * dt + 0.025;
+                const double maxRollerR = ar.baseRadiusM + 0.5 * ar.maxDiameterExpansionM;
+                const double maxSurfVel = std::max(vRollerSurfMax, std::abs(ar.kin.angularVelocityRadS * maxRollerR));
+                const double rReach = maxRollerR + rBall + (vRelMag + maxSurfVel) * dt + 0.025;
                 const double distSq = glm::dot(dVec, dVec);
                 if (distSq > rReach * rReach) continue;
 
                 SubRollerState sr;
                 sr.rollerIdx = rIdx;
                 sr.omegaW = ar.kin.angularVelocityRadS;
-                if (ar.fw)
+                sr.motorDrive = BuildSubstepMotorDrive(ar.fw, ar.toFlywheelScale);
+                if (sr.motorDrive.active)
                 {
-                    const double effI = ar.fw->totalRotationalInertiaKgm2 > 1e-6
-                        ? ar.fw->totalRotationalInertiaKgm2
-                        : std::max(1e-4, ar.fw->flywheelInertiaKgm2);
-                    const double ratioAbs = std::max(1e-4, std::abs(ar.toFlywheelScale));
-                    sr.invInertia = 1.0 / std::max(1e-6, effI / (ratioAbs * ratioAbs));
-                    sr.motorTorqueApprox = ar.fw->motorTorqueNm * ar.toFlywheelScale;
+                    sr.invInertia = (sr.motorDrive.toFlywheelScale * sr.motorDrive.toFlywheelScale) / sr.motorDrive.jMech;
                 }
                 if (!np.isDisk)
                 {
@@ -1631,8 +1853,14 @@ namespace FRCBananaSim::Interaction::Systems
                 for (auto& sr : candRollers)
                 {
                     const auto& ar = activeRollers[sr.rollerIdx];
+                    const double rEff = (ar.maxDiameterExpansionM > 1e-6)
+                        ? RollerComponent::ComputeEffectiveRadiusM(
+                            ar.baseRadiusM, ar.maxDiameterExpansionM, ar.expansionRefRpm, sr.omegaW)
+                        : ar.spec.radiusM;
                     if (np.isDisk)
                     {
+                        Model::RollerSpec effSpec = ar.spec;
+                        effSpec.radiusM = rEff;
                         Model::RollerKinematics rKin = ar.kin;
                         rKin.center = ar.kin.center + ar.kin.linearVelocity * static_cast<float>(tStep);
                         rKin.angularVelocityRadS = sr.omegaW;
@@ -1642,10 +1870,10 @@ namespace FRCBananaSim::Interaction::Systems
                         diskKin.planeNormal = diskNormal;
                         diskKin.linearVelocity = glm::vec3(static_cast<float>(v3d.x), static_cast<float>(v3d.y), static_cast<float>(v3d.z));
                         diskKin.angularVelocity = glm::vec3(static_cast<float>(w3d.x), static_cast<float>(w3d.y), static_cast<float>(w3d.z));
-                        const Model::ContactResponse resp = RollerBallContactModel::EvaluateDiskContact(ar.spec, diskSpec, rKin, diskKin);
+                        const Model::ContactResponse resp = RollerBallContactModel::EvaluateDiskContact(effSpec, diskSpec, rKin, diskKin);
                         if (!resp.hasContact)
                         {
-                            sr.omegaW += sr.motorTorqueApprox * sr.invInertia * h;
+                            sr.omegaW = StepSubstepRollerOmega(sr.motorDrive, sr.omegaW, 0.0, h);
                             continue;
                         }
 
@@ -1662,7 +1890,7 @@ namespace FRCBananaSim::Interaction::Systems
                             sr.reactionContactWeight += wgt;
                         }
                         sr.loadTorqueSum += resp.loadTorqueOnMotorNm;
-                        sr.omegaW += (sr.motorTorqueApprox - resp.loadTorqueOnMotorNm) * sr.invInertia * h;
+                        sr.omegaW = StepSubstepRollerOmega(sr.motorDrive, sr.omegaW, resp.loadTorqueOnMotorNm, h);
 
                         maxPenetrationM = std::max(maxPenetrationM, resp.penetrationM);
                         avgNormalForceN += resp.normalForceN / static_cast<double>(kSubSteps);
@@ -1671,6 +1899,10 @@ namespace FRCBananaSim::Interaction::Systems
                         continue;
                     }
 
+                    if (ar.maxDiameterExpansionM > 1e-6)
+                    {
+                        sr.prepared.SetRollerRadius(rEff);
+                    }
                     const glm::dvec3 rCenter = glm::dvec3(ar.kin.center) + glm::dvec3(ar.kin.linearVelocity) * tStep;
                     double penM = 0.0, fnN = 0.0, ftN = 0.0, slipW = 0.0, loadTau = 0.0;
                     glm::dvec3 cpWorld(0.0), fBall(0.0), tBall(0.0);
@@ -1685,7 +1917,7 @@ namespace FRCBananaSim::Interaction::Systems
                             penM, fnN, ftN, slipW, loadTau,
                             cpWorld, fBall, tBall))
                     {
-                        sr.omegaW += sr.motorTorqueApprox * sr.invInertia * h;
+                        sr.omegaW = StepSubstepRollerOmega(sr.motorDrive, sr.omegaW, 0.0, h);
                         continue;
                     }
 
@@ -1696,7 +1928,7 @@ namespace FRCBananaSim::Interaction::Systems
                     if (ftN > 1e-6 && slipW > 1e-9)
                     {
                         const double slipSpeed = slipW / ftN;
-                        const double invEffMassTan = (1.0 / mBall) + (rBall * rBall / IBall) + (ar.spec.radiusM * ar.spec.radiusM * sr.invInertia);
+                        const double invEffMassTan = (1.0 / mBall) + (rBall * rBall / IBall) + (rEff * rEff * sr.invInertia);
                         const double ftStickMax = slipSpeed / (invEffMassTan * h);
                         if (ftN > ftStickMax)
                         {
@@ -1727,7 +1959,7 @@ namespace FRCBananaSim::Interaction::Systems
                         sr.reactionContactWeight += wgt;
                     }
                     sr.loadTorqueSum += loadTau;
-                    sr.omegaW += (sr.motorTorqueApprox - loadTau) * sr.invInertia * h;
+                    sr.omegaW = StepSubstepRollerOmega(sr.motorDrive, sr.omegaW, loadTau, h);
 
                     maxPenetrationM = std::max(maxPenetrationM, penM);
                     avgNormalForceN += fnN * (1.0 / static_cast<double>(kSubSteps));
@@ -1741,82 +1973,34 @@ namespace FRCBananaSim::Interaction::Systems
                 forceSumTotal += stepForce;
                 torqueSumTotal += stepTorque;
 
-                // Impenetrable rigid-roller core guard: prevents extreme-speed impacts from
-                // clipping into a solid roller axle or flipping radial normals across the centerline.
+                // Impenetrable solid roller/hub core guard: prevents extreme-speed impacts or
+                // pile/braking pushes from clipping balls through rigid flywheels or compliant hubs.
                 if (!np.isDisk)
                 {
                     const double tNext = (k + 1) * h;
                     for (auto& sr : candRollers)
                     {
                         const auto& ar = activeRollers[sr.rollerIdx];
-                        if (!ar.spec.isRigidWheel) continue;
+                        const double rEff = (ar.maxDiameterExpansionM > 1e-6)
+                            ? RollerComponent::ComputeEffectiveRadiusM(
+                                ar.baseRadiusM, ar.maxDiameterExpansionM, ar.expansionRefRpm, sr.omegaW)
+                            : ar.spec.radiusM;
                         const glm::dvec3 rCenter = glm::dvec3(ar.kin.center) + glm::dvec3(ar.kin.linearVelocity) * tNext;
-                        const glm::dvec3 d0 = p3d - rCenter;
-                        const double s = glm::dot(d0, sr.prepared.uAxis);
-                        if (std::abs(s) > sr.prepared.halfL) continue;
-
-                        const glm::dvec3 axisPt = rCenter + sr.prepared.uAxis * s;
-                        const glm::dvec3 dPerp = p3d - axisPt;
-                        const double dist = glm::length(dPerp);
-                        const double minCoreDist = ar.spec.radiusM + 0.15 * rBall;
-                        if (dist < minCoreDist)
+                        double totalPenM = 0.0, coreLoadTau = 0.0;
+                        glm::dvec3 coreReactForce(0.0), coreReactPt(0.0);
+                        if (EnforceRollerCoreGuard(
+                                ar, rEff, rBall, mBall, IBall, sr.prepared.muEff, sr.prepared.eEff, sr.invInertia, h,
+                                rCenter, pPrev, p3d, v3d, w3d, sr.omegaW,
+                                totalPenM, coreLoadTau, coreReactForce, coreReactPt))
                         {
-                            glm::dvec3 nCore;
-                            if (dist > 1e-7)
-                            {
-                                nCore = dPerp / dist;
-                            }
-                            else
-                            {
-                                const glm::dvec3 prevOff = pPrev - axisPt;
-                                const glm::dvec3 prevPerp = prevOff - sr.prepared.uAxis * glm::dot(prevOff, sr.prepared.uAxis);
-                                const double prevLen = glm::length(prevPerp);
-                                if (prevLen > 1e-7) nCore = prevPerp / prevLen;
-                                else
-                                {
-                                    const glm::dvec3 arb = std::abs(sr.prepared.uAxis.y) < 0.9 ? glm::dvec3(0.0, 1.0, 0.0) : glm::dvec3(0.0, 0.0, 1.0);
-                                    nCore = glm::normalize(glm::cross(sr.prepared.uAxis, arb));
-                                }
-                            }
-
-                            const double corePen = minCoreDist - dist;
-                            p3d = axisPt + nCore * minCoreDist;
-                            const glm::dvec3 rVel(ar.kin.linearVelocity);
-                            const double vn = glm::dot(v3d - rVel, nCore);
-                            if (vn < 0.0)
-                            {
-                                const double dvN = -(1.0 + sr.prepared.eEff) * vn;
-                                const glm::dvec3 jN = nCore * (mBall * dvN);
-                                v3d += nCore * dvN;
-
-                                const glm::dvec3 vRollerSurf = rVel + glm::cross(sr.prepared.uAxis * sr.omegaW, nCore * ar.spec.radiusM);
-                                const glm::dvec3 vBallSurf = v3d + glm::cross(w3d, -nCore * rBall);
-                                const glm::dvec3 vSlip = vRollerSurf - vBallSurf;
-                                const glm::dvec3 vSlipTan = vSlip - nCore * glm::dot(vSlip, nCore);
-                                const double slipSpeed = glm::length(vSlipTan);
-                                glm::dvec3 jT(0.0);
-                                if (slipSpeed > 1e-5)
-                                {
-                                    const double maxJT = sr.prepared.muEff * (mBall * dvN);
-                                    const double invEffMassTan = (1.0 / mBall) + (rBall * rBall / IBall) + (ar.spec.radiusM * ar.spec.radiusM * sr.invInertia);
-                                    const double effMassTan = 1.0 / invEffMassTan;
-                                    const double jTMag = std::min(maxJT, effMassTan * slipSpeed);
-                                    jT = (vSlipTan / slipSpeed) * jTMag;
-                                    v3d += jT / mBall;
-                                    w3d += glm::cross(-nCore * rBall, jT) / IBall;
-                                    const double coreLoadTau = glm::dot(glm::cross(nCore * ar.spec.radiusM, jT), sr.prepared.uAxis) / h;
-                                    sr.loadTorqueSum += coreLoadTau;
-                                    sr.omegaW -= coreLoadTau * sr.invInertia * h;
-                                }
-                                const glm::dvec3 fCoreReact = -(jN + jT) / h;
-                                sr.reactionForceSum += fCoreReact;
-                                const double wgt = glm::length(fCoreReact);
-                                sr.reactionContactSum += (axisPt + nCore * ar.spec.radiusM) * wgt;
-                                sr.reactionContactWeight += wgt;
-                            }
                             anyContact = true;
                             sr.hadContact = true;
-                            maxPenetrationM = std::max(maxPenetrationM, (ar.spec.radiusM + rBall) - minCoreDist + corePen);
+                            sr.loadTorqueSum += coreLoadTau;
+                            sr.reactionForceSum += coreReactForce;
+                            const double wgt = glm::length(coreReactForce);
+                            sr.reactionContactSum += coreReactPt * wgt;
+                            sr.reactionContactWeight += wgt;
+                            maxPenetrationM = std::max(maxPenetrationM, totalPenM);
                         }
                     }
                 }

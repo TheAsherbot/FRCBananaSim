@@ -10,6 +10,7 @@
 #include "Robot/Sensors/Components/BeamBreakComponent.h"
 #include "Robot/Sensors/Systems/SensorSystem.h"
 #include "Robot/Mechanisms/Components/FlywheelComponent.h"
+#include "Robot/Mechanisms/Components/RollerComponent.h"
 #include "Robot/RobotAssembler.h"
 #include "Physics/JoltContext.h"
 #include "Physics/Components/RigidBodyComponent.h"
@@ -286,6 +287,115 @@ namespace FRCBananaSim::Tests
             // Ball accelerated forward along +Z from intake roller traction
             TEST_EXPECT_TRUE(ctx, bKin.linearVelocity.z > 1.0f);
             TEST_EXPECT_TRUE(ctx, bKin.position.z > 0.02f);
+        }
+
+        // =========================================================================
+        // 6. High-RPM Centrifugal Wheel Expansion (IC6)
+        // =========================================================================
+        {
+            std::cout << "  -> IC6: Centrifugal Wheel Expansion Curve & Capture Reach\n";
+
+            constexpr double kRpmToRadS = 2.0 * 3.14159265358979323846 / 60.0;
+            constexpr double baseR = 0.0508;       // 2.0 in radius (4.0 in diameter)
+            constexpr double maxDiamGrowth = 0.0127; // +0.5 in diameter (+0.25 in = 0.00635 m radius)
+            constexpr double refRpm = 2000.0;
+
+            // Quadratic curve: 0 at 0 RPM, 25% at 0.5*refRpm, 100% clamped at >= refRpm, symmetric for negative RPM
+            TEST_EXPECT_NEAR(ctx, RollerComponent::ComputeEffectiveRadiusM(baseR, maxDiamGrowth, refRpm, 0.0),
+                             baseR, 1e-6);
+            TEST_EXPECT_NEAR(ctx, RollerComponent::ComputeEffectiveRadiusM(baseR, maxDiamGrowth, refRpm, 1000.0 * kRpmToRadS),
+                             baseR + 0.25 * (0.5 * maxDiamGrowth), 1e-6);
+            TEST_EXPECT_NEAR(ctx, RollerComponent::ComputeEffectiveRadiusM(baseR, maxDiamGrowth, refRpm, 2000.0 * kRpmToRadS),
+                             baseR + 0.5 * maxDiamGrowth, 1e-6);
+            TEST_EXPECT_NEAR(ctx, RollerComponent::ComputeEffectiveRadiusM(baseR, maxDiamGrowth, refRpm, -4000.0 * kRpmToRadS),
+                             baseR + 0.5 * maxDiamGrowth, 1e-6);
+
+            // End-to-end RollerContactSystem test: a ball placed 3 mm outside the static roller reach
+            // receives zero impulse at 0 RPM, and is grabbed & accelerated at >= refRpm.
+            auto runExpansionReachProbe = [&](double omegaRadS) -> double
+            {
+                Physics::JoltContext jolt;
+                if (!jolt.Initialize()) return 0.0;
+                Scene scene;
+                auto phys = std::make_shared<Physics::Systems::PhysicsSystem>(scene, jolt);
+
+                Robot::AssembledRobot robot;
+                robot.scene = &scene;
+                robot.physicsSystem = phys;
+                robot.slotIndex = 0;
+
+                Entity fwEnt = scene.CreateEntity();
+                FlywheelComponent fw;
+                fw.name = "ExpandIntake";
+                fw.flywheelInertiaKgm2 = 0.005;
+                fw.angularVelocityRadPerSec = omegaRadS;
+                fw.commandedVoltage = (std::abs(omegaRadS) > 1e-3) ? 12.0 : 0.0;
+                fw.motorModel = Actuation::DCMotorModel::KrakenX44(3.0, 0.95);
+                scene.AddComponent(fwEnt, fw);
+
+                Entity rEnt = scene.CreateEntity();
+                RollerComponent rc;
+                rc.name = "ExpandRoller";
+                rc.driverEntity = fwEnt;
+                rc.axisLocal = { 1.0f, 0.0f, 0.0f };
+                rc.centerLocalM = { 0.0f, 0.20f, 0.0f };
+                rc.radiusM = baseR;
+                rc.lengthM = 0.40;
+                rc.maxDiameterExpansionM = maxDiamGrowth;
+                rc.expansionRefRpm = refRpm;
+                rc.rigid = false;
+                rc.complianceK = 40000.0;
+                rc.frictionMu = 0.85;
+                rc.effectiveRadiusM = baseR;
+                scene.AddComponent(rEnt, rc);
+
+                Entity ballEnt = scene.CreateEntity();
+                const double ballR = 0.075;
+                // Gap = baseR + ballR + 0.002 m: out of reach at rest, +4.35 mm squeeze at full expansion!
+                const float ballY = static_cast<float>(0.20 + baseR + ballR + 0.002);
+                TransformComponent btc;
+                btc.position = { 0.0f, ballY, 0.0f };
+                scene.AddComponent(ballEnt, btc);
+                WorldTransformComponent bwt;
+                bwt.worldPosition = btc.position;
+                scene.AddComponent(ballEnt, bwt);
+                RigidBodyComponent brb;
+                brb.motionType = BodyMotionType::Dynamic;
+                brb.mass = 0.22f;
+                brb.gravityFactor = 0.0f;
+                brb.allowSleeping = false;
+                scene.AddComponent(ballEnt, brb);
+                ColliderComponent bcol;
+                bcol.shape = ColliderShape::Sphere;
+                bcol.radius = static_cast<float>(ballR);
+                scene.AddComponent(ballEnt, bcol);
+                GamePieceComponent bgp;
+                bgp.spec.name = "Fuel";
+                bgp.spec.outerRadiusM = ballR;
+                bgp.spec.massKg = 0.22;
+                bgp.spec.complianceK = 45000.0;
+                bgp.spec.restitutionE = 0.05;
+                bgp.spec.surfaceFriction = 0.85;
+                scene.AddComponent(ballEnt, bgp);
+
+                phys->RegisterOwnedEntities({ ballEnt });
+                phys->FixedUpdate(0.0);
+                RollerContactSystem::NotifyPieceLayoutChanged(scene);
+                for (int i = 0; i < 6; ++i)
+                {
+                    RollerContactSystem::BeginTick(scene);
+                    RollerContactSystem::UpdateRollerContacts(scene, robot, 0.005);
+                    phys->FixedUpdate(0.005);
+                    RollerContactSystem::FinalizeAnalyticContacts(scene, robot);
+                }
+                const auto* finalGp = scene.GetComponent<GamePieceComponent>(ballEnt);
+                return finalGp ? static_cast<double>(finalGp->linearVelocity.z) : 0.0;
+            };
+
+            const double vzAtRest = runExpansionReachProbe(0.0);
+            const double vzAtHighRpm = runExpansionReachProbe(refRpm * kRpmToRadS);
+            TEST_EXPECT_NEAR(ctx, vzAtRest, 0.0, 1e-4);
+            TEST_EXPECT_TRUE(ctx, vzAtHighRpm > 0.25);
         }
 
         std::cout << "[PASS] IntakeCaptureTest Complete\n";

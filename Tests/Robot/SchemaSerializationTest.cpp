@@ -642,6 +642,65 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_TRUE(ctx, reloadedMod.HasRoleFlag("structure"));
             TEST_EXPECT_TRUE(ctx, reloadedMod.HasRoleFlag("ignore_ground"));
         }
+
+        // =============================================================
+        // SS-Rollers: Centrifugal Expansion & Solid Core Round-Trip
+        // =============================================================
+        {
+            std::cout << "  -> SS-Rollers: Wheel Expansion & Core Radius Serialization\n";
+
+            RobotSidecar sidecar;
+            MechanismConfig intake;
+            intake.name = "DeclaredIntake";
+            intake.role = "intake";
+            intake.parentLink = "base_link";
+            intake.rollerRadiusM = 0.0508;
+            intake.rollerLengthM = 0.40;
+            intake.maxDiameterExpansionM = 0.0127; // +0.5 in
+            intake.expansionRefRpm = 1800.0;
+            sidecar.mechanisms.push_back(intake);
+
+            RollerConfig explicitRoller;
+            explicitRoller.name = "ExplicitIntake_Shaft_1";
+            explicitRoller.link = "base_link";
+            explicitRoller.mechanism = "DeclaredIntake";
+            explicitRoller.axisLocal = { 0.0, 1.0, 0.0 };
+            explicitRoller.radiusM = 0.0508;
+            explicitRoller.lengthM = 0.45;
+            explicitRoller.surface = "silicone_green";
+            explicitRoller.rigid = false;
+            explicitRoller.complianceK = 45000.0;
+            explicitRoller.maxDiameterExpansionM = 0.0127;
+            explicitRoller.expansionRefRpm = 1500.0;
+            explicitRoller.coreRadiusM = 0.020;
+            sidecar.rollers.push_back(explicitRoller);
+
+            nlohmann::json j = RobotSidecarSerializer::SerializeToJson(sidecar);
+            TEST_EXPECT_TRUE(ctx, j["mechanisms"][0].contains("maxDiameterExpansion_m"));
+            TEST_EXPECT_TRUE(ctx, j["mechanisms"][0].contains("expansionRefRpm"));
+            TEST_EXPECT_TRUE(ctx, j["rollers"][0].contains("maxDiameterExpansion_m"));
+            TEST_EXPECT_TRUE(ctx, j["rollers"][0].contains("expansionRefRpm"));
+            TEST_EXPECT_TRUE(ctx, j["rollers"][0].contains("coreRadius_m"));
+
+            RobotSchemaLoader loader;
+            TEST_EXPECT_TRUE(ctx, loader.LoadSidecarFromJson(j));
+            const auto& loaded = loader.GetSidecar();
+            TEST_EXPECT_NEAR(ctx, loaded.mechanisms[0].maxDiameterExpansionM, 0.0127, tolerance);
+            TEST_EXPECT_NEAR(ctx, loaded.mechanisms[0].expansionRefRpm, 1800.0, tolerance);
+            TEST_EXPECT_NEAR(ctx, loaded.rollers[0].maxDiameterExpansionM, 0.0127, tolerance);
+            TEST_EXPECT_NEAR(ctx, loaded.rollers[0].expansionRefRpm, 1500.0, tolerance);
+            TEST_EXPECT_NEAR(ctx, loaded.rollers[0].coreRadiusM, 0.020, tolerance);
+
+            // Also verify declared-roller resolution propagates mechanism expansion fields
+            sidecar.rollers.clear();
+            const auto resolved = ResolveDeclaredRollers(sidecar);
+            TEST_EXPECT_EQ(ctx, resolved.rollers.size(), static_cast<size_t>(1));
+            if (!resolved.rollers.empty())
+            {
+                TEST_EXPECT_NEAR(ctx, resolved.rollers[0].maxDiameterExpansionM, 0.0127, tolerance);
+                TEST_EXPECT_NEAR(ctx, resolved.rollers[0].expansionRefRpm, 1800.0, tolerance);
+            }
+        }
         std::cout << "[DONE] SchemaSerializationTest" << std::endl;
         }
         catch (const std::exception& e)

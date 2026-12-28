@@ -140,6 +140,25 @@ namespace FRCBananaSim::Renderer
         glm::vec4 ghostTint{ 0.15f, 0.85f, 1.0f, 0.35f };
     };
 
+    struct ExternalViewRenderDesc
+    {
+        uint32_t targetFbo = 0;         ///< Target framebuffer (OpenXR swapchain FBO, or 0 for default backbuffer).
+        int width = 0;                  ///< Target viewport width in pixels.
+        int height = 0;                 ///< Target viewport height in pixels.
+        glm::mat4 viewMat{ 1.0f };      ///< World -> Eye view matrix.
+        glm::mat4 projMat{ 1.0f };      ///< Asymmetric (OpenXR) or symmetric projection matrix.
+        glm::vec3 cameraPos{ 0.0f };    ///< Eye position in Engine world meters.
+        float fovDeg = 90.0f;           ///< Reference vertical FOV (used only when updateShadows == true).
+        float nearPlane = 0.05f;        ///< Near clip distance in meters.
+        bool updateShadows = false;     ///< True to re-render shadow maps from this view.
+        bool sampleShadows = true;      ///< True to sample already-rendered shadow maps during PBR shading.
+        bool targetIsSrgb = false;      ///< True for OpenXR GL_SRGB8_ALPHA8 swapchains (avoids double-gamma).
+        bool showGrid = false;          ///< Optional ground reference grid.
+        float gridHalfExtentM = 10.0f;
+        float gridStepM = 1.0f;
+        bool blitDepthToTarget = true;  ///< Blit HDR depth buffer to targetFbo (set false if target has no depth).
+    };
+
     /**
      * @class Renderer
      * @brief Manages the GLFW window context, PBR shaders, shadows, IBL, HDR FBO, and frame presentation.
@@ -162,6 +181,23 @@ namespace FRCBananaSim::Renderer
 
         void BeginFrame();
         void RenderSceneFrame(const RenderFrameSubmission& submission);
+
+        // Stereo VR / multi-view helpers: compute shadows once from a cyclopean view,
+        // then render each eye into its own OpenXR swapchain FBO reusing those shadows.
+        void PrepareSharedShadowPass(
+            const RenderFrameSubmission& submission,
+            const glm::mat4& cyclopeanViewMat,
+            float unionFovDeg,
+            float unionAspect,
+            float nearPlane);
+
+        void RenderExternalView(
+            const std::string& scratchTargetId,
+            const ExternalViewRenderDesc& view,
+            const RenderFrameSubmission& submission);
+
+        void FlushDebugDrawForView(const glm::mat4& viewMat, const glm::mat4& projMat, bool clearQueue = true);
+        void ClearDebugDrawQueue();
 
         uint32_t RenderViewport(
             const std::string& viewportId,
@@ -219,6 +255,9 @@ namespace FRCBananaSim::Renderer
                            const glm::vec3& color);
 
         void EndFrame();
+        void SwapDesktopBuffersOnly();
+        int GetGlMajorVersion() const;
+        int GetGlMinorVersion() const;
 
         // Block 9 Rendering Studio & Settings API
         RenderProfileStore& GetProfileStore();

@@ -18,6 +18,7 @@
 #include "Calibration/CalibrationOverlay.h"
 #include "Control/SimControlBoundary.h"
 #include "Bridge/SharedMemoryBridge.h"
+#include "Bridge/NetworkHalBridge.h"
 #include "Bridge/HALSimWebSocketServer.h"
 #include "Playground/RobotSession.h"
 #include "Field/FieldSchema.h"
@@ -56,6 +57,8 @@ namespace FRCBananaSim::Core
         uint16_t wsPort = 0;        ///< 0 = 3300 + slotIndex.
         bool enableTransports = true;
         bool enableWebSocket = true; ///< Skippable in SHM-only headless/Fleet runs.
+        bool enableNetworkHal = false; ///< Phase 5 wireless LAN UDP binary HALSim bridge (:3310 + slot).
+        uint16_t netHalPort = 0;     ///< 0 = 3310 + slotIndex.
         bool rezeroGyroOnTeleport = true;
     };
 
@@ -79,6 +82,7 @@ namespace FRCBananaSim::Core
         Session::TransportSession transportSession{};
         Session::TransportState lastTransportState{};
         std::unique_ptr<Bridge::SharedMemoryBridge> sharedBridge;
+        std::unique_ptr<Bridge::NetworkHalBridge> netHalBridge;
         std::unique_ptr<Bridge::HALSimWebSocketServer> wsServer;
     };
 

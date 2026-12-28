@@ -5,7 +5,7 @@
 
 #pragma once
 
-#include <glad/glad.h>
+#include "Renderer/GlApi.h"
 
 #include <cstdint>
 #include <string>

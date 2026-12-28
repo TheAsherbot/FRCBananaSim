@@ -1476,6 +1476,16 @@ Every variable in `CalibrationParameterRegistry` appears in the Configurator rig
 - **`rollers.<name>.speedRatio`** (`[0.05, 20.0]`):
   1. *Meaning*: Surface/roller shaft speed multiplier relative to the driving mechanism joint.
   2. *Measure & GUI*: Count stage belt pulley teeth ($N_{\text{motorPulley}} / N_{\text{rollerPulley}}$); edit under `Child Roller`.
+- **`rollers.<name>.maxDiameterExpansionM`** (`m`, `[0.0, 0.05]`):
+  1. *Meaning*: Maximum centrifugal outer diameter growth (e.g., `0.0127 m` = `+0.5 in`) reached at or above `expansionRefRadPerSec` via quadratic scaling ($\Delta r \propto \omega^2$).
+  2. *Too Low vs Too High*: Too low misses high-RPM nip compression and surface-speed boost on compliant intake/shooter wheels; too high over-compresses balls or causes premature contact.
+  3. *Measure & GUI*: Measure outer wheel diameter at operating RPM with a strobe/high-speed camera minus static diameter; configure in Sidecar Configurator (`Max Diameter Expansion`) or tune under `Child Roller`.
+- **`rollers.<name>.expansionRefRadPerSec`** (`rad/s`, `[10.0, 2000.0]`):
+  1. *Meaning*: Roller shaft angular velocity (in $\text{rad/s}$; `157.08 rad/s` = `1500 RPM`) at which full centrifugal diameter expansion is reached (`expansionRefRpm` in `sidecar.json`).
+  2. *Measure & GUI*: Convert operating roller RPM to rad/s ($\text{RPM} \cdot \pi / 30$); edit under `Child Roller`.
+- **`rollers.<name>.coreRadiusM`** (`m`, `[0.0, 0.15]`):
+  1. *Meaning*: Solid impenetrable inner hub/axle radius inside compliant rollers (`0` auto-derives ~45% of outer radius). Prevents balls from phasing through the shaft during pileups or hard braking.
+  2. *Measure & GUI*: Measure solid plastic hub / hex shaft sleeve radius inside compliant spokes or flaps; configure in Sidecar Configurator or `Child Roller`.
 
 #### 7. Arm / Hood / Wrist / Turret / Four-Bar (`Arm / Joint: <name>` Page — `mechanisms.<name>.*`)
 - **`effectiveInertiaKgM2`** ($\text{kg}\cdot\text{m}^2$, `[0.001, 25.0]`):

@@ -4,6 +4,7 @@
  */
 
 #include "Robot/Mechanisms/Systems/FlywheelSystem.h"
+#include "Robot/Mechanisms/Components/RollerComponent.h"
 #include "Robot/Mechanisms/Model/MechanismPlantModels.h"
 #include "Robot/LinkFrame.h"
 #include "Physics/Components/RigidBodyComponent.h"
@@ -103,9 +104,23 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
                 return;
             }
 
-            // Rotate visual mesh about spin axis by accumulated angular position
+            // Rotate visual mesh about spin axis by accumulated angular position and apply radial centrifugal expansion
             glm::vec3 axis = glm::normalize(flywheel.spinAxis);
             glm::quat spinQuat = glm::angleAxis(static_cast<float>(flywheel.angularPositionRad), axis);
+
+            auto computeExpandedScale = [&](const glm::vec3& baseScale) -> glm::vec3
+            {
+                if (flywheel.maxDiameterExpansionM <= 1e-6) return baseScale;
+                const double baseR = (flywheel.rollerRadiusM > 1e-4) ? flywheel.rollerRadiusM : 0.0508;
+                const double effR = RollerComponent::ComputeEffectiveRadiusM(
+                    baseR, flywheel.maxDiameterExpansionM, flywheel.expansionRefRpm, flywheel.angularVelocityRadPerSec);
+                const float radialScale = static_cast<float>(effR / baseR);
+                const glm::vec3 radMask(
+                    std::clamp(1.0f - axis.x * axis.x, 0.0f, 1.0f),
+                    std::clamp(1.0f - axis.y * axis.y, 0.0f, 1.0f),
+                    std::clamp(1.0f - axis.z * axis.z, 0.0f, 1.0f));
+                return baseScale * (glm::vec3(1.0f) + (radialScale - 1.0f) * radMask);
+            };
 
             if (flywheel.parentEntity != invalidEntity)
             {
@@ -113,11 +128,19 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
                 glm::vec3 worldPos = linkPose.position + (linkPose.rotation * flywheel.visualLocalOffset);
                 glm::quat worldRot = glm::normalize(linkPose.rotation * spinQuat);
 
+                glm::vec3 targetScale(1.0f);
                 auto* t = scene.GetComponent<TransformComponent>(flywheel.visualEntity);
                 if (t)
                 {
+                    if (!flywheel.hasVisualBaseScale)
+                    {
+                        flywheel.visualBaseScale = t->scale;
+                        flywheel.hasVisualBaseScale = true;
+                    }
+                    targetScale = computeExpandedScale(flywheel.visualBaseScale);
                     t->position = worldPos;
                     t->rotation = worldRot;
+                    t->scale = targetScale;
                 }
 
                     auto* wt = scene.GetComponent<WorldTransformComponent>(flywheel.visualEntity);
@@ -125,6 +148,7 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
                     {
                         wt->worldPosition = worldPos;
                         wt->worldRotation = worldRot;
+                        if (t) wt->worldScale = targetScale;
                     }
 
                     auto* h = scene.GetComponent<HierarchyComponent>(flywheel.visualEntity);
@@ -136,9 +160,9 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
                             auto* cwt = scene.GetComponent<WorldTransformComponent>(child);
                             if (ct && cwt)
                             {
-                                cwt->worldPosition = worldPos + (worldRot * ct->position);
+                                cwt->worldPosition = worldPos + (worldRot * (targetScale * ct->position));
                                 cwt->worldRotation = glm::normalize(worldRot * ct->rotation);
-                                cwt->worldScale = ct->scale;
+                                cwt->worldScale = targetScale * ct->scale;
                             }
                         }
                     }
@@ -146,15 +170,24 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
             else
             {
                 auto* t = scene.GetComponent<TransformComponent>(flywheel.visualEntity);
+                glm::vec3 targetScale(1.0f);
                 if (t)
                 {
+                    if (!flywheel.hasVisualBaseScale)
+                    {
+                        flywheel.visualBaseScale = t->scale;
+                        flywheel.hasVisualBaseScale = true;
+                    }
+                    targetScale = computeExpandedScale(flywheel.visualBaseScale);
                     t->rotation = spinQuat;
+                    t->scale = targetScale;
                 }
 
                 auto* wt = scene.GetComponent<WorldTransformComponent>(flywheel.visualEntity);
                 if (wt)
                 {
                     wt->worldRotation = spinQuat;
+                    if (t) wt->worldScale = targetScale;
                 }
             }
         });

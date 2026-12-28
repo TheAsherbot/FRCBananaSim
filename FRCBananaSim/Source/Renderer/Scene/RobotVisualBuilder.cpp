@@ -363,8 +363,13 @@ namespace FRCBananaSim::Renderer
                 RollerVisualBinding rv;
                 rv.visualEntity = vis;
                 rv.driverEntity = roller->driverEntity;
+                rv.rollerEntity = rollerEntity;
                 rv.baseLocalRot = qAlign;
                 rv.spinAxisLocal = localAxis;
+                rv.baseLocalScale = glm::vec3(radius * 2.0f, length, radius * 2.0f);
+                rv.baseRadiusM = radius;
+                rv.maxDiameterExpansionM = roller->maxDiameterExpansionM;
+                rv.expansionRefRpm = roller->expansionRefRpm;
                 rv.speedRatio = roller->speedRatio;
                 rv.inverted = roller->inverted;
                 outRollerVisuals.push_back(rv);

@@ -176,8 +176,13 @@ namespace FRCBananaSim::Playground
         {
             Core::ECS::Core::Entity visualEntity{ Core::ECS::Core::invalidEntity };
             Core::ECS::Core::Entity driverEntity{ Core::ECS::Core::invalidEntity };
+            Core::ECS::Core::Entity rollerEntity{ Core::ECS::Core::invalidEntity };
             glm::quat baseLocalRot{ 1.0f, 0.0f, 0.0f, 0.0f };
             glm::vec3 spinAxisLocal{ 1.0f, 0.0f, 0.0f };
+            glm::vec3 baseLocalScale{ 1.0f, 1.0f, 1.0f };
+            double baseRadiusM{ 0.0508 };
+            double maxDiameterExpansionM{ 0.0 };
+            double expansionRefRpm{ 1500.0 };
             double speedRatio{ 1.0 };
             bool inverted{ false };
         };

@@ -77,6 +77,7 @@
 #include "Vision/Block11PixelVisionTests.h"
 #include "Robot/MechanismIsolationTest.h"
 #include "Interaction/ConfigurablePieceSpawnerTest.h"
+#include "VR/VrCoreTests.h"
 
 #include <iostream>
 #include <string>
@@ -149,6 +150,7 @@ using FRCBananaSim::Tests::RunFleetCoordinatorTest;
 using FRCBananaSim::Tests::RunFleetBenchmarkTest;
 using FRCBananaSim::Tests::RunMechanismIsolationTest;
 using FRCBananaSim::Tests::RunConfigurablePieceSpawnerTest;
+using FRCBananaSim::Tests::RunVrCoreTests;
 
 int main(int argc, char* argv[])
 {
@@ -533,6 +535,11 @@ int main(int argc, char* argv[])
             runAll = false;
             RunConfigurablePieceSpawnerTest(ctx);
         }
+        else if (arg == "--vr")
+        {
+            runAll = false;
+            RunVrCoreTests(ctx);
+        }
         else
         {
             std::cerr << "Unknown test flag: " << arg << "\n";
@@ -604,6 +611,7 @@ int main(int argc, char* argv[])
         RunBlock11PixelVisionTests(ctx);
         RunMechanismIsolationTest(ctx);
         RunConfigurablePieceSpawnerTest(ctx);
+        RunVrCoreTests(ctx);
     }
 
     std::cout << "======================================\n";

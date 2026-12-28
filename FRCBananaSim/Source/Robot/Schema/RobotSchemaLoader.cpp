@@ -587,6 +587,8 @@ namespace FRCBananaSim::Robot::Schema
                 mech.drumRadiusM = mNode.value("drumRadius_m", 0.0);
                 mech.rollerRadiusM = mNode.value("rollerRadius_m", 0.0);
                 mech.rollerLengthM = mNode.value("rollerLength_m", 0.0);
+                mech.maxDiameterExpansionM = mNode.value("maxDiameterExpansion_m", 0.0);
+                mech.expansionRefRpm = mNode.value("expansionRefRpm", 0.0);
                 mech.flywheelInertiaKgm2 = mNode.value("flywheelInertia_kgm2", 0.0);
                 mech.spinAxis = ParseOptionalVec3(mNode, "spinAxis", glm::dvec3(0.0, 1.0, 0.0));
                 mech.visualLink = mNode.value("visualLink", "");
@@ -973,6 +975,9 @@ namespace FRCBananaSim::Robot::Schema
                 r.mountOffsetM = ParseOptionalVec3(rj, "mountOffset_m", r.centerLocalM);
                 r.radiusM = rj.value("radius_m", 0.0);
                 r.lengthM = rj.value("length_m", 0.0);
+                r.maxDiameterExpansionM = rj.value("maxDiameterExpansion_m", 0.0);
+                r.expansionRefRpm = rj.value("expansionRefRpm", 0.0);
+                r.coreRadiusM = rj.value("coreRadius_m", 0.0);
                 r.surface = rj.value("surface", "");
                 r.rigid = rj.value("rigid", false);
                 r.complianceK = rj.value("complianceK", 0.0);

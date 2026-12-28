@@ -1648,6 +1648,32 @@ ShaderLibrary::~ShaderLibrary()
 
 GLuint ShaderLibrary::CompileProgram(const std::string& vertSrc, const std::string& fragSrc, const char* label)
 {
+    auto translateForTarget = [](const std::string& src) -> std::string
+    {
+#if FRCBANANASIM_USE_GLES
+        const std::string desktopHdr = "#version 330 core";
+        const std::string glesHdr =
+            "#version 320 es\n"
+            "precision highp float;\n"
+            "precision highp int;\n"
+            "precision highp sampler2D;\n"
+            "precision highp sampler2DArray;\n"
+            "precision highp samplerCube;";
+        std::string out = src;
+        const size_t pos = out.find(desktopHdr);
+        if (pos != std::string::npos)
+        {
+            out.replace(pos, desktopHdr.size(), glesHdr);
+        }
+        return out;
+#else
+        return src;
+#endif
+    };
+
+    const std::string targetVert = translateForTarget(vertSrc);
+    const std::string targetFrag = translateForTarget(fragSrc);
+
     auto compileStage = [&](GLenum type, const std::string& src, const char* stageName) -> GLuint
     {
         GLuint s = glCreateShader(type);
@@ -1668,9 +1694,9 @@ GLuint ShaderLibrary::CompileProgram(const std::string& vertSrc, const std::stri
         return s;
     };
 
-    const GLuint vs = compileStage(GL_VERTEX_SHADER, vertSrc, "vert");
+    const GLuint vs = compileStage(GL_VERTEX_SHADER, targetVert, "vert");
     if (!vs) return 0;
-    const GLuint fs = compileStage(GL_FRAGMENT_SHADER, fragSrc, "frag");
+    const GLuint fs = compileStage(GL_FRAGMENT_SHADER, targetFrag, "frag");
     if (!fs)
     {
         glDeleteShader(vs);

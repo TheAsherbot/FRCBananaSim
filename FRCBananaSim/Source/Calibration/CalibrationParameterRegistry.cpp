@@ -394,6 +394,18 @@ namespace FRCBananaSim::Calibration
                   1.0, 1.0, 0.2, 0.05, 10.0, false,
                   "Surface gear ratio between the driving mechanism shaft and this specific roller.",
                   "Compute pulley/sprocket tooth ratio from driver shaft to this roller." },
+                { "rollers.<name>.maxDiameterExpansionM", "Max Centrifugal Diameter Expansion", "rollers", "m",
+                  0.0, 0.0, 0.006, 0.0, 0.05, false,
+                  "Total outer diameter growth (e.g. 0.0127 m = 0.5 in) reached at or above the reference angular speed.",
+                  "Measure high-speed diameter with a strobe/high-speed video minus static wheel diameter." },
+                { "rollers.<name>.expansionRefRadPerSec", "Expansion Reference Angular Speed", "rollers", "rad/s",
+                  157.07963268, 157.07963268, 50.0, 10.0, 2000.0, false,
+                  "Roller shaft angular velocity (rad/s; 157.08 rad/s = 1500 RPM) at which full centrifugal diameter expansion is reached.",
+                  "Use free-speed or operating RPM of the roller shaft converted to rad/s (RPM * pi / 30)." },
+                { "rollers.<name>.coreRadiusM", "Solid Inner Hub Core Radius", "rollers", "m",
+                  0.0, 0.0, 0.005, 0.0, 0.15, false,
+                  "Impenetrable inner plastic hub/axle radius (m) inside compliant wheels; 0 auto-derives ~45% of outer radius.",
+                  "Measure the solid wheel core/hub radius inside the compliant fingers or spokes." },
 
                 // =============================================================
                 // --- Materials (materials.<name>.<field>) ---

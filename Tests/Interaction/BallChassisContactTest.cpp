@@ -111,18 +111,33 @@ namespace FRCBananaSim::Tests
             const auto& bi = world.GetJoltContext().GetBodyInterface();
             for (auto e : world.GetScene().GetEntities())
             {
-                if (!world.GetScene().HasComponent<Interaction::Components::GamePieceComponent>(e)) continue;
-                auto* rbc = world.GetScene().GetComponent<Physics::Components::RigidBodyComponent>(e);
-                if (!rbc || rbc->bodyID.IsInvalid()) continue;
-                const JPH::RVec3 p = bi.GetPosition(rbc->bodyID);
-                const JPH::Vec3 v = bi.GetLinearVelocity(rbc->bodyID);
+                auto* gp = world.GetScene().GetComponent<Interaction::Components::GamePieceComponent>(e);
+                if (!gp) continue;
+                glm::vec3 pos(0.0f);
+                glm::vec3 vel(0.0f);
+                if (gp->customSolverManaged)
+                {
+                    auto* tc = world.GetScene().GetComponent<Core::ECS::Components::TransformComponent>(e);
+                    if (!tc) continue;
+                    pos = tc->position;
+                    vel = gp->linearVelocity;
+                }
+                else
+                {
+                    auto* rbc = world.GetScene().GetComponent<Physics::Components::RigidBodyComponent>(e);
+                    if (!rbc || rbc->bodyID.IsInvalid()) continue;
+                    const JPH::RVec3 p = bi.GetPosition(rbc->bodyID);
+                    const JPH::Vec3 v = bi.GetLinearVelocity(rbc->bodyID);
+                    pos = glm::vec3(static_cast<float>(p.GetX()), static_cast<float>(p.GetY()), static_cast<float>(p.GetZ()));
+                    vel = glm::vec3(v.GetX(), v.GetY(), v.GetZ());
+                }
                 ++totalCount;
-                minY = std::min(minY, static_cast<double>(p.GetY()));
-                minZ = std::min(minZ, static_cast<double>(p.GetZ()));
-                maxVz = std::max(maxVz, std::abs(static_cast<double>(v.GetZ())));
-                const double dx = p.GetX() - chassisPos.x;
-                const double dz = p.GetZ() - chassisPos.z;
-                if (p.GetY() > 0.16 && std::abs(dx) < 0.45 && dz > -0.45 && dz < 0.55)
+                minY = std::min(minY, static_cast<double>(pos.y));
+                minZ = std::min(minZ, static_cast<double>(pos.z));
+                maxVz = std::max(maxVz, std::abs(static_cast<double>(vel.z)));
+                const double dx = pos.x - chassisPos.x;
+                const double dz = pos.z - chassisPos.z;
+                if (pos.y > 0.16 && std::abs(dx) < 0.45 && dz > -0.45 && dz < 0.55)
                 {
                     ++insideBasketCount;
                 }
@@ -667,6 +682,182 @@ namespace FRCBananaSim::Tests
         runDriveIntoPile(false, 0.005);
         runDriveIntoPile(true, 0.001);
         runDriveIntoPile(false, 0.001);
+
+        // -----------------------------------------------------------------
+        // 5. Funnel Retention (Unpowered Coast & Reverse-Powered Coast)
+        // Verify balls pushed by BottomBasket toward the funnel cannot push
+        // through when Funnel is reverse-powered (-6V Coast) or unpowered (0V Coast).
+        // -----------------------------------------------------------------
+        auto runFunnelRetention = [&](double funnelVolts)
+        {
+            std::cout << "  -> FunnelRetention [funnelVolts=" << funnelVolts << ", Coast]\n";
+            Core::SimulationWorld world;
+            TEST_EXPECT_TRUE(ctx, world.Initialize(true));
+
+            Core::RobotSlotConfig cfg;
+            cfg.enabled = true;
+            cfg.hasExplicitStartPose = true;
+            cfg.startXM = 0.0;
+            cfg.startYM = -4.0;
+            cfg.startHeadingDeg = 0.0;
+            cfg.enableTransports = false;
+
+            std::string err;
+            TEST_EXPECT_TRUE(ctx, world.AssembleRobotSlotFromData(
+                0, loader.GetManifest(), loader.GetSidecar(), loader.GetMaterials(), cfg, err));
+            auto* slot = world.GetSlot(0);
+            if (!slot) return;
+
+            Control::SimInputs inputs;
+            inputs.robotEnabled = true;
+            SetSwerveNeutral(inputs, 0.0, false);
+            // Explicitly Coast mode on Funnel and BottomBasket (matches real robot)
+            const uint32_t funnelSlot = FindMechSlot(slot->robot, "Funnel");
+            if (funnelSlot < Control::MAX_MOTOR_SLOTS)
+            {
+                inputs.motorCommands[funnelSlot].mode = (std::abs(funnelVolts) > 1e-6)
+                    ? Control::MotorControlMode::Voltage
+                    : Control::MotorControlMode::Disabled;
+                inputs.motorCommands[funnelSlot].demand = funnelVolts;
+                inputs.motorCommands[funnelSlot].neutralMode = Control::NeutralMode::Coast;
+            }
+            const uint32_t basketSlot = FindMechSlot(slot->robot, "BottomBasket");
+            if (basketSlot < Control::MAX_MOTOR_SLOTS)
+            {
+                inputs.motorCommands[basketSlot].mode = Control::MotorControlMode::Voltage;
+                inputs.motorCommands[basketSlot].demand = +6.0;
+                inputs.motorCommands[basketSlot].neutralMode = Control::NeutralMode::Coast;
+            }
+            world.SetSlotDirectInputs(0, inputs);
+            for (int i = 0; i < 40; ++i) world.Step(0.005);
+
+            const glm::vec3 p0 = world.GetScene().GetComponent<Core::ECS::Components::TransformComponent>(
+                slot->robot.chassisEntity)->position;
+            const Session::BallParams bp = MakeDefaultBallParams();
+            // Spawn 6 balls in the basket feeding toward the funnel (-Z engine = -X NWU)
+            for (int row = 0; row < 2; ++row)
+            {
+                for (int col = 0; col < 3; ++col)
+                {
+                    const float xOff = (col - 1) * 0.16f;
+                    const float zOff = 0.04f + row * 0.16f;
+                    world.SpawnFreeGamePiece(glm::vec3(p0.x + xOff, 0.27f, p0.z + zOff), glm::vec3(0.0f), bp);
+                }
+            }
+
+            for (int step = 0; step < 300; ++step)
+            {
+                world.Step(0.005);
+            }
+
+            int escapedTop = 0;
+            const auto& bi = world.GetJoltContext().GetBodyInterface();
+            for (auto e : world.GetScene().GetEntities())
+            {
+                if (!world.GetScene().HasComponent<Interaction::Components::GamePieceComponent>(e)) continue;
+                auto* rbc = world.GetScene().GetComponent<Physics::Components::RigidBodyComponent>(e);
+                if (!rbc || rbc->bodyID.IsInvalid()) continue;
+                const JPH::RVec3 bpPos = bi.GetPosition(rbc->bodyID);
+                if (bpPos.GetY() > 0.45) ++escapedTop;
+            }
+            std::cout << "     [FunnelRetention] escapedThroughFunnel=" << escapedTop << "/6\n";
+            TEST_EXPECT_EQ(ctx, escapedTop, 0);
+        };
+
+        runFunnelRetention(-6.0);
+        runFunnelRetention(0.0);
+
+        // -----------------------------------------------------------------
+        // 6. Drive / Hard-Brake / Spin Retention with Unpowered Intake (Coast)
+        //    Verified on BOTH JoltLevel1 AND CustomSolverLevel3!
+        // -----------------------------------------------------------------
+        auto runDrivingIntakeRetention = [&](Physics::BallPhysicsMode mode)
+        {
+            const char* label = (mode == Physics::BallPhysicsMode::CustomSolverLevel3)
+                ? "DriveBrakeSpinRetention_Level3" : "DriveBrakeSpinRetention_Level1";
+            std::cout << "  -> " << label << "\n";
+
+            Core::SimulationWorld world;
+            TEST_EXPECT_TRUE(ctx, world.Initialize(true));
+            world.SetBallPhysicsMode(mode);
+
+            Core::RobotSlotConfig cfg;
+            cfg.enabled = true;
+            cfg.hasExplicitStartPose = true;
+            cfg.startXM = -3.0;
+            cfg.startYM = 0.0;
+            cfg.startHeadingDeg = 0.0;
+            cfg.enableTransports = false;
+
+            std::string err;
+            TEST_EXPECT_TRUE(ctx, world.AssembleRobotSlotFromData(
+                0, loader.GetManifest(), loader.GetSidecar(), loader.GetMaterials(), cfg, err));
+            auto* slot = world.GetSlot(0);
+            if (!slot) return;
+
+            Control::SimInputs inputs;
+            inputs.robotEnabled = true;
+            SetSwerveNeutral(inputs, 0.0, false);
+            // Unpowered intake in Coast mode (real-robot configuration)
+            for (const char* mName : { "FrontIntake", "BackIntake", "BottomBasket", "Funnel" })
+            {
+                const uint32_t mSlot = FindMechSlot(slot->robot, mName);
+                if (mSlot < Control::MAX_MOTOR_SLOTS)
+                {
+                    inputs.motorCommands[mSlot].mode = Control::MotorControlMode::Disabled;
+                    inputs.motorCommands[mSlot].demand = 0.0;
+                    inputs.motorCommands[mSlot].neutralMode = Control::NeutralMode::Coast;
+                }
+            }
+            world.SetSlotDirectInputs(0, inputs);
+            for (int i = 0; i < 20; ++i) world.Step(0.005);
+
+            const glm::vec3 p0 = world.GetScene().GetComponent<Core::ECS::Components::TransformComponent>(
+                slot->robot.chassisEntity)->position;
+            const Session::BallParams bp = MakeDefaultBallParams();
+            constexpr int kExpectedBalls = 8;
+            for (int row = 0; row < 2; ++row)
+            {
+                for (int col = 0; col < 4; ++col)
+                {
+                    const float xOff = (col - 1.5f) * 0.145f;
+                    const float zOff = 0.05f + row * 0.155f;
+                    world.SpawnFreeGamePiece(glm::vec3(p0.x + xOff, 0.27f, p0.z + zOff), glm::vec3(0.0f), bp);
+                }
+            }
+            for (int i = 0; i < 40; ++i) world.Step(0.005);
+
+            // Phase A: Accelerate hard forward (+8V) for 0.8s
+            SetSwerveNeutral(inputs, 8.0, false);
+            world.SetSlotDirectInputs(0, inputs);
+            for (int i = 0; i < 160; ++i) world.Step(0.005);
+
+            // Phase B: Hard reverse/brake (-8V) for 0.6s (throws balls forward toward intake!)
+            SetSwerveNeutral(inputs, -8.0, false);
+            world.SetSlotDirectInputs(0, inputs);
+            for (int i = 0; i < 120; ++i) world.Step(0.005);
+
+            // Phase C: Sharp turn / spin in place for 0.6s
+            for (uint32_t m = 0; m < Control::SWERVE_MODULE_COUNT; ++m)
+            {
+                inputs.motorCommands[Robot::DeviceSlotMap::SteerSlot(m)].demand = (m < 2) ? 6.0 : -6.0;
+                inputs.motorCommands[Robot::DeviceSlotMap::DriveSlot(m)].demand = 6.0;
+            }
+            world.SetSlotDirectInputs(0, inputs);
+            for (int i = 0; i < 120; ++i) world.Step(0.005);
+
+            auto* ctEnd = world.GetScene().GetComponent<Core::ECS::Components::TransformComponent>(
+                slot->robot.chassisEntity);
+            int totalBalls = 0, insideBalls = 0;
+            double minY = 0.0, minZ = 0.0, maxVz = 0.0;
+            MeasureBalls(world, ctEnd->position, totalBalls, insideBalls, minY, minZ, maxVz);
+            std::cout << "     [" << label << "] insideBalls=" << insideBalls << "/" << totalBalls
+                      << " minY=" << minY << "\n";
+            TEST_EXPECT_EQ(ctx, insideBalls, kExpectedBalls);
+        };
+
+        runDrivingIntakeRetention(Physics::BallPhysicsMode::JoltLevel1);
+        runDrivingIntakeRetention(Physics::BallPhysicsMode::CustomSolverLevel3);
 
         std::cout << "[PASS] BallChassisContactTest\n";
     }
