@@ -643,8 +643,19 @@ namespace FRCBananaSim::VR
             if (r == XR_ERROR_GRAPHICS_DEVICE_INVALID)
             {
                 const char* glRenderer = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
+                std::string exeName = "this executable";
+#if defined(_WIN32)
+                char modPath[MAX_PATH] = {};
+                if (GetModuleFileNameA(nullptr, modPath, MAX_PATH) > 0)
+                {
+                    const std::string fullPath(modPath);
+                    const size_t slash = fullPath.find_last_of("\\/");
+                    exeName = (slash == std::string::npos) ? fullPath : fullPath.substr(slash + 1);
+                }
+#endif
                 impl_->lastError += std::string(" [Active GL: ") + (glRenderer ? glRenderer : "unknown") +
-                    " — on dual-GPU laptops, set FRCBananaSim.exe to High Performance (NVIDIA/AMD GPU) in Windows Graphics Settings and ensure Quest Link is active/awake]";
+                    " - on dual-GPU laptops, set " + exeName +
+                    " to High Performance (NVIDIA/AMD GPU) in Windows Graphics Settings and ensure Quest Link is active/awake]";
             }
             impl_->telemetry.lastError = impl_->lastError;
             SIM_LOG_WARN("VR: " << impl_->lastError);

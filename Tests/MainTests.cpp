@@ -83,6 +83,13 @@
 #include <iostream>
 #include <string>
 
+#ifdef _WIN32
+extern "C" {
+    __declspec(dllexport) unsigned long NvOptimusEnablement = 0x00000001;
+    __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
+}
+#endif
+
 using FRCBananaSim::Tests::TestContext;
 using FRCBananaSim::Tests::RunUnitsTest;
 using FRCBananaSim::Tests::RunParameterStoreTest;
