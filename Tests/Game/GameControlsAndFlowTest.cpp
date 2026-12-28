@@ -714,7 +714,8 @@ namespace FRCBananaSim::Tests
                     TEST_EXPECT_TRUE(ctx, launchAssist.assistedCount >= 6);
                     TEST_EXPECT_TRUE(ctx, scoreAfter >= 6);
 
-                    // Also verify from Blue2 spawn (heading = 0, facing hub in turret blind spot) with 8 preloads
+                    // Verify from Blue2 spawn (heading = 0, hub in turret blind spot -> turret clamped at +90 deg left):
+                    // launch assist must adjust power/arch WITHOUT redirecting velocity toward the hub.
                     launchAssist.Reset();
                     world.ResetFieldPieces();
                     if (mc) { mc->ClearScore(); mc->StartMatch(); }
@@ -737,7 +738,7 @@ namespace FRCBananaSim::Tests
                     for (int k = 0; k < 1400; ++k) stepBot(shootAct, 0.005);
                     const int spawnScore = mc ? mc->Scoring().BlueScore() : 0;
                     TEST_EXPECT_TRUE(ctx, launchAssist.assistedCount >= 6);
-                    TEST_EXPECT_TRUE(ctx, spawnScore >= 6);
+                    TEST_EXPECT_EQ(ctx, spawnScore, 0);
                 }
                 world.Shutdown();
             }

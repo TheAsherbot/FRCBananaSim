@@ -43,10 +43,10 @@ namespace FRCBananaSim::Game
         }
     };
 
-    // Ported from 2026Game (1ed28ac): once a launched ball exits the 0.65 m chassis
-    // ring upward while Shoot was recently held, set its Jolt velocity + backspin to
-    // the exact AutoAim solution from its exit point so shots reliably clear the hub
-    // rim and score, and feed pre-assist exit speed samples into ratio fitting.
+    // Adjusts exit power and launch elevation (arch) when a ball exits the 0.65 m
+    // chassis ring upward while Shoot was recently held, while preserving the exact
+    // horizontal direction (azimuth) the ball was originally shot in (never redirecting
+    // an un-aimed turret shot toward the hub). Also records pre-assist exit samples.
     inline void StepShotLaunchAssist(
         Core::SimulationWorld& world,
         Core::ECS::Core::Entity chassisEntity,
@@ -112,7 +112,7 @@ namespace FRCBananaSim::Game
                     ? (relVel.x * rel.x + relVel.z * rel.z) / horiz
                     : 0.0;
                 if (!hasHub || speed < 1.5 || velRaw.y < 0.5 ||
-                    radial < 0.5 || posE.y < 0.35f)
+                    horizSpeed < 0.25 || radial < 0.5 || posE.y < 0.35f)
                     continue;
 
                 if (speed >= 3.5 && velRaw.y >= 1.0 && radial >= 1.5 &&
@@ -162,7 +162,11 @@ namespace FRCBananaSim::Game
                 const double elev =
                     ballAim.config.baseElevationRadEstimate +
                     ballAim.config.hoodSignEstimate * ballSol.hoodJointRad;
-                const double phi = ballSol.turretAzimuthRad;
+                // Keep original horizontal velocity azimuth in world NWU (X=engine Z, Y=engine X);
+                // adjust only speed (power) and elevation (arch).
+                const double phi = std::atan2(
+                    static_cast<double>(velRaw.x),
+                    static_cast<double>(velRaw.z));
                 const double spd = ballSol.exitSpeedMps;
                 const double cosE = std::cos(elev);
                 const double vxNwu = spd * cosE * std::cos(phi);
