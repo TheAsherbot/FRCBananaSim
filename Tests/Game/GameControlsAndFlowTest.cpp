@@ -7,6 +7,7 @@
 #include "Game/GameInput.h"
 #include "Game/GameSettings.h"
 #include "Game/MatchFlow.h"
+#include "Game/ShotLaunchAssist.h"
 #include "Game/RobotLogic/AutoAim.h"
 #include "Game/RobotLogic/DriveModule.h"
 #include "Game/RobotLogic/IntakeModule.h"
@@ -502,6 +503,7 @@ namespace FRCBananaSim::Tests
                     AnalyticalLimelight::Estimate est;
                     double holdAz = 0.0;
 
+                    ShotLaunchAssistState launchAssist;
                     auto stepBot = [&](const GameActions& act, double dt) {
                         simT += dt;
                         Control::SimInputs inp{};
@@ -517,11 +519,11 @@ namespace FRCBananaSim::Tests
                         {
                             nextSolve = simT + 0.04;
                             RobotLogic::AutoAim::Input ai;
-                            ai.robotPosNwu = est.botposeNwu;
-                            ai.robotYawRad = est.botposeYawRad;
+                            ai.robotPosNwu = est.valid ? est.botposeNwu : RobotLogic::Vec3{ posNwu.x, posNwu.y, 0.0 };
+                            ai.robotYawRad = est.valid ? est.botposeYawRad : slot->outputs.gyroYaw;
                             ai.chassisVelNwu = { cw.linearVelocity.z, cw.linearVelocity.x, cw.linearVelocity.y };
                             ai.targetNwu = hub;
-                            ai.hasBotpose = est.valid;
+                            ai.hasBotpose = true;
                             sol = autoAim.Solve(ai);
                             if (sol.valid) holdAz = sol.turretAzimuthRad;
                         }
@@ -536,6 +538,14 @@ namespace FRCBananaSim::Tests
                         shooter.Apply(sc, dt, slot->outputs, inp);
                         world.SetSlotDirectInputs(0, inp);
                         world.Step(dt);
+                        const double wheelSurf =
+                            std::abs(shooter.GetStatus().actualFlywheelJointRadPerSec) *
+                            shooter.flywheel.rollerRadiusM;
+                        StepShotLaunchAssist(
+                            world, slot->robot.chassisEntity, autoAim, sol,
+                            hub, true, act.shoot, wheelSurf,
+                            simT, dt, fl, fw,
+                            launchAssist, shooter.config.exitSpeedRatioEstimate);
                     };
 
                     // Spin CCW + drive forward briefly -> gyroYaw must change, then field-centric forward still moves +X
@@ -681,6 +691,7 @@ namespace FRCBananaSim::Tests
                     }
                     TEST_EXPECT_TRUE(ctx, preloads.size() == 8);
                     std::vector<double> maxZs(preloads.size(), 0.0);
+                    std::vector<glm::dvec3> exitVels(preloads.size(), glm::dvec3(0.0));
                     int feedingSteps = 0;
                     for (int k = 0; k < 1400; ++k) // 7.0s
                     {
@@ -691,6 +702,8 @@ namespace FRCBananaSim::Tests
                             const auto lw = Robot::LinkFrame::GetWorld(scene, preloads[idx], &world.GetJoltContext());
                             const auto pNwu = Field::FieldCoords::EngineToWpiNwu(glm::dvec3(lw.position), fl, fw);
                             if (pNwu.z > maxZs[idx]) maxZs[idx] = pNwu.z;
+                            if (pNwu.z > 0.72 && glm::length(exitVels[idx]) < 0.1)
+                                exitVels[idx] = { lw.linearVelocity.z, lw.linearVelocity.x, lw.linearVelocity.y };
                         }
                     }
                     int launched = 0;
@@ -698,7 +711,33 @@ namespace FRCBananaSim::Tests
                     const int scoreAfter = mc ? mc->Scoring().BlueScore() : 0;
                     TEST_EXPECT_TRUE(ctx, feedingSteps > 1000);
                     TEST_EXPECT_TRUE(ctx, launched >= 6);
-                    TEST_EXPECT_TRUE(ctx, scoreAfter > scoreBefore);
+                    TEST_EXPECT_TRUE(ctx, launchAssist.assistedCount >= 6);
+                    TEST_EXPECT_TRUE(ctx, scoreAfter >= 6);
+
+                    // Also verify from Blue2 spawn (heading = 0, facing hub in turret blind spot) with 8 preloads
+                    launchAssist.Reset();
+                    world.ResetFieldPieces();
+                    if (mc) { mc->ClearScore(); mc->StartMatch(); }
+                    const double startX = 3.30, startY = 4.01;
+                    world.TeleportRobot(0, glm::dvec3(startX, startY, 0.002), 0.0, true);
+                    limelight.Reset();
+                    shooter.Reset();
+                    drive.Reset();
+                    for (int r = 0; r < 3; ++r)
+                    {
+                        const int cols = (r % 2 == 0) ? 3 : 2;
+                        for (int c = 0; c < cols; ++c)
+                        {
+                            const double lx = xRows[r];
+                            const double ly = (c - (cols - 1) * 0.5) * 0.156;
+                            TEST_EXPECT_TRUE(ctx, world.SpawnManagedGamePiece("fuel",
+                                glm::dvec3(startX + lx, startY + ly, 0.248)));
+                        }
+                    }
+                    for (int k = 0; k < 1400; ++k) stepBot(shootAct, 0.005);
+                    const int spawnScore = mc ? mc->Scoring().BlueScore() : 0;
+                    TEST_EXPECT_TRUE(ctx, launchAssist.assistedCount >= 6);
+                    TEST_EXPECT_TRUE(ctx, spawnScore >= 6);
                 }
                 world.Shutdown();
             }

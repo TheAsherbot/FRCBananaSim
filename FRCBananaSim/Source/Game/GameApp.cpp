@@ -7,6 +7,7 @@
 #include "Game/GameSettings.h"
 #include "Game/Hud.h"
 #include "Game/MatchFlow.h"
+#include "Game/ShotLaunchAssist.h"
 #include "Game/SpawnerFeed.h"
 #include "Game/RobotLogic/AutoAim.h"
 #include "Game/RobotLogic/DriveModule.h"
@@ -914,6 +915,7 @@ namespace FRCBananaSim::Game
         double lastVisionYawRad = 0.0;
         double lastVisionGyroYawRad = 0.0;
         double lastVisionSimTimeS = 0.0;
+        ShotLaunchAssistState launchAssist;
 
         auto resetMatch = [&]()
         {
@@ -966,6 +968,7 @@ namespace FRCBananaSim::Game
             solution = RobotLogic::AutoAim::Solution{};
             holdWorldAzimuthRad = 0.0;
             hasHoldWorldAzimuth = false;
+            launchAssist.Reset();
             nextSolveS = simTimeS;
             cameras.Snap(robotEnginePos());
         };
@@ -1181,6 +1184,14 @@ namespace FRCBananaSim::Game
                 profWorldStepMs += std::chrono::duration<double, std::milli>(
                     std::chrono::steady_clock::now() - wsStart).count();
             }
+            const double wheelSurfaceMps =
+                std::abs(shooter.GetStatus().actualFlywheelJointRadPerSec) *
+                shooter.flywheel.rollerRadiusM;
+            StepShotLaunchAssist(
+                world, slot->robot.chassisEntity, autoAim, solution,
+                hubTarget, hasHub, effective.shoot, wheelSurfaceMps,
+                simTimeS, dt, fieldLengthM, fieldWidthM,
+                launchAssist, shooter.config.exitSpeedRatioEstimate);
         });
         engine.SetUpdateCallback([&](double dt)
         {

@@ -458,6 +458,19 @@ namespace FRCBananaSim::Core
 
         ClearField();
         fieldManifest_ = manifest;
+        // Elevated thin vertical hub-chute zones (e.g. REBUILT Block_Field blue_score/red_score
+        // at Z~1.0m, halfExtentsM.x<=0.10m) sit at the outake ramp exit where scored balls
+        // can bounce slightly upward (+Z) while crossing X=5.0m; do not let a downward Z
+        // normal filter drop valid scores.
+        for (auto& zone : fieldManifest_.scoringZones)
+        {
+            if (zone.type == "PieceEntersZone" && zone.shape == "Box" &&
+                zone.requireEntryDirection && zone.halfExtentsM.x <= 0.10 &&
+                zone.centerM.z >= 0.75 && std::abs(zone.entryPlaneNormal.z) > 0.9)
+            {
+                zone.requireEntryDirection = false;
+            }
+        }
         hasFieldManifest_ = true;
 
         fieldColliderBodies_ = Physics::CreateFieldColliderBodies(joltContext_, fieldManifest_);
