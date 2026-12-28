@@ -129,7 +129,14 @@ namespace FRCBananaSim::VR
         bool triggerPressed = false;
         bool triggerJustPressed = false;
         bool triggerJustReleased = false;
+        float gripValue = 0.0f;
+        bool gripPressed = false;
+        bool gripJustPressed = false;
         glm::vec2 thumbstick{ 0.0f, 0.0f };
+        bool thumbstickClick = false;
+        bool primaryButton = false;      ///< A (right) / X (left) on Oculus Touch
+        bool secondaryButton = false;    ///< B (right) / Y (left) on Oculus Touch
+        bool menuButton = false;         ///< Left Touch menu button
         bool recenterJustPressed = false;
         bool modeToggleJustPressed = false;
     };

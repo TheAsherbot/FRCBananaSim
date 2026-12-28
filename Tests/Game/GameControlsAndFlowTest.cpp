@@ -1,0 +1,213 @@
+#include "Game/GameControlsAndFlowTest.h"
+
+#include "Field/FieldSchema.h"
+#include "Game/GameInput.h"
+#include "Game/GameSettings.h"
+#include "Game/MatchFlow.h"
+#include "Renderer/Input.h"
+#include "VR/VrTypes.h"
+
+#define GLFW_INCLUDE_NONE
+#include <GLFW/glfw3.h>
+
+#include <cmath>
+#include <filesystem>
+#include <iostream>
+#include <string>
+
+namespace FRCBananaSim::Tests
+{
+    using namespace FRCBananaSim::Game;
+
+    void RunGameControlsAndFlowTest(TestContext& ctx)
+    {
+        std::cout << "[TEST] GameControlsAndFlowTest: settings/Oculus input/match flow\n";
+
+        // 1. GameSettings defaults, serialization round-trip, fallback & resets.
+        {
+            GameSettings d;
+            TEST_EXPECT_EQ(ctx, d.qualityIndex, 1);
+            TEST_EXPECT_TRUE(ctx, d.fieldCentric);
+            TEST_EXPECT_EQ(ctx, d.cameraIndex, 4);
+            TEST_EXPECT_FALSE(ctx, d.vrEnabled);
+            TEST_EXPECT_EQ(ctx, d.keyForward, GLFW_KEY_W);
+            TEST_EXPECT_EQ(ctx, d.keyShoot, GLFW_KEY_SPACE);
+            TEST_EXPECT_TRUE(ctx, d.ctrlIntake == ControllerControl::LeftTrigger);
+            TEST_EXPECT_TRUE(ctx, d.ctrlShoot == ControllerControl::RightTrigger);
+
+            GameSettings custom;
+            custom.qualityIndex = 3;
+            custom.fieldCentric = false;
+            custom.cameraIndex = 2;
+            custom.vrEnabled = true;
+            custom.vrSeated = true;
+            custom.keyForward = GLFW_KEY_UP;
+            custom.keyBackward = GLFW_KEY_DOWN;
+            custom.keyIntake = GLFW_KEY_Q;
+            custom.keyShoot = GLFW_KEY_E;
+            custom.keyCycleCameraPrev = GLFW_KEY_B;
+            custom.ctrlIntake = ControllerControl::LeftBumperOrGrip;
+            custom.ctrlShoot = ControllerControl::ButtonX;
+            custom.ctrlLiftIntake = ControllerControl::RightBumperOrGrip;
+            custom.ctrlSwapSticks = true;
+            custom.ctrlInvertForward = true;
+            custom.ctrlInvertRotate = true;
+            custom.ctrlDeadband = 0.20;
+            custom.ctrlTriggerThreshold = 0.45;
+
+            const GameSettings round = ParseGameSettings(SerializeGameSettings(custom));
+            TEST_EXPECT_EQ(ctx, round.qualityIndex, 3);
+            TEST_EXPECT_FALSE(ctx, round.fieldCentric);
+            TEST_EXPECT_EQ(ctx, round.cameraIndex, 2);
+            TEST_EXPECT_TRUE(ctx, round.vrEnabled);
+            TEST_EXPECT_TRUE(ctx, round.vrSeated);
+            TEST_EXPECT_EQ(ctx, round.keyForward, GLFW_KEY_UP);
+            TEST_EXPECT_EQ(ctx, round.keyBackward, GLFW_KEY_DOWN);
+            TEST_EXPECT_EQ(ctx, round.keyIntake, GLFW_KEY_Q);
+            TEST_EXPECT_EQ(ctx, round.keyShoot, GLFW_KEY_E);
+            TEST_EXPECT_EQ(ctx, round.keyCycleCameraPrev, GLFW_KEY_B);
+            TEST_EXPECT_TRUE(ctx, round.ctrlIntake == ControllerControl::LeftBumperOrGrip);
+            TEST_EXPECT_TRUE(ctx, round.ctrlShoot == ControllerControl::ButtonX);
+            TEST_EXPECT_TRUE(ctx, round.ctrlLiftIntake == ControllerControl::RightBumperOrGrip);
+            TEST_EXPECT_TRUE(ctx, round.ctrlSwapSticks);
+            TEST_EXPECT_TRUE(ctx, round.ctrlInvertForward);
+            TEST_EXPECT_TRUE(ctx, round.ctrlInvertRotate);
+            TEST_EXPECT_NEAR(ctx, round.ctrlDeadband, 0.20, 1e-6);
+            TEST_EXPECT_NEAR(ctx, round.ctrlTriggerThreshold, 0.45, 1e-6);
+
+            // Clamping and corrupt-value fallback
+            const GameSettings clamped = ParseGameSettings(
+                "quality=99\ncamera=-2\nctrl_deadband=0.9\nctrl_trigger_threshold=0.01\n");
+            TEST_EXPECT_EQ(ctx, clamped.qualityIndex, 3);
+            TEST_EXPECT_EQ(ctx, clamped.cameraIndex, 0);
+            TEST_EXPECT_NEAR(ctx, clamped.ctrlDeadband, 0.45, 1e-6);
+            TEST_EXPECT_NEAR(ctx, clamped.ctrlTriggerThreshold, 0.10, 1e-6);
+
+            const GameSettings corrupt = ParseGameSettings(
+                "quality=banana\nkey_forward=W\nctrl_shoot=invalid_btn\n");
+            TEST_EXPECT_EQ(ctx, corrupt.qualityIndex, 1);
+            TEST_EXPECT_EQ(ctx, corrupt.keyForward, GLFW_KEY_W);
+            TEST_EXPECT_TRUE(ctx, corrupt.ctrlShoot == ControllerControl::RightTrigger);
+
+            GameSettings resetTest = custom;
+            resetTest.ResetKeyboardDefaults();
+            TEST_EXPECT_EQ(ctx, resetTest.keyForward, GLFW_KEY_W);
+            TEST_EXPECT_EQ(ctx, resetTest.keyCycleCameraPrev, -1);
+            resetTest.ResetControllerDefaults();
+            TEST_EXPECT_TRUE(ctx, resetTest.ctrlIntake == ControllerControl::LeftTrigger);
+            TEST_EXPECT_FALSE(ctx, resetTest.ctrlSwapSticks);
+        }
+
+        // 2. Oculus Touch VR controller input & configurable rebindings
+        {
+            Renderer::Input nullInput;
+            GameInput gi;
+            GameSettings gs;
+            gs.ctrlIntake = ControllerControl::LeftBumperOrGrip;
+            gs.ctrlShoot = ControllerControl::ButtonX;
+            gs.ctrlLiftIntake = ControllerControl::RightTrigger;
+            gs.ctrlFeedBall = ControllerControl::LeftTrigger;
+            gs.ctrlCycleCameraNext = ControllerControl::RightBumperOrGrip;
+            gs.ctrlCycleCameraPrev = ControllerControl::None;
+            gs.ctrlRecenterVr = ControllerControl::LeftStickClick;
+
+            VR::VrControllerState left{};
+            VR::VrControllerState right{};
+            left.active = true;
+            right.active = true;
+
+            // OpenXR thumbstick: +Y is forward, -X is left -> driveForward > 0, driveLeft > 0.
+            left.thumbstick = { -0.5f, 0.8f };
+            right.thumbstick = { 0.6f, 0.0f }; // +X right -> negative CCW rotate
+            left.gripValue = 0.85f;
+            left.gripPressed = true;
+            left.primaryButton = true;   // X on left Touch
+            right.triggerValue = 0.90f;  // rebound liftIntake
+            left.triggerValue = 0.80f;   // rebound feedBall (edge!)
+            right.gripValue = 0.80f;     // rebound cycleCameraNext (edge!)
+            left.thumbstickClick = true; // rebound recenterVr (edge!)
+            left.menuButton = true;      // pause (edge!)
+
+            const GameActions act1 = gi.Poll(nullInput, nullptr, gs, &left, &right, false);
+            TEST_EXPECT_TRUE(ctx, act1.vrControllerConnected);
+            TEST_EXPECT_FALSE(ctx, act1.controllerConnected);
+            TEST_EXPECT_TRUE(ctx, act1.driveForward > 0.5);
+            TEST_EXPECT_TRUE(ctx, act1.driveLeft > 0.2);
+            TEST_EXPECT_TRUE(ctx, act1.rotate < -0.3);
+            TEST_EXPECT_TRUE(ctx, act1.intake);
+            TEST_EXPECT_TRUE(ctx, act1.shoot);
+            TEST_EXPECT_TRUE(ctx, act1.liftIntake);
+            TEST_EXPECT_TRUE(ctx, act1.feedBall);
+            TEST_EXPECT_EQ(ctx, act1.cycleCamera, 1);
+            TEST_EXPECT_TRUE(ctx, act1.recenterVr);
+            TEST_EXPECT_TRUE(ctx, act1.pause);
+
+            // Next frame with same held buttons: edge flags must clear while held states persist
+            const GameActions act2 = gi.Poll(nullInput, nullptr, gs, &left, &right, false);
+            TEST_EXPECT_TRUE(ctx, act2.intake);
+            TEST_EXPECT_TRUE(ctx, act2.shoot);
+            TEST_EXPECT_FALSE(ctx, act2.feedBall);
+            TEST_EXPECT_EQ(ctx, act2.cycleCamera, 0);
+            TEST_EXPECT_FALSE(ctx, act2.recenterVr);
+            TEST_EXPECT_FALSE(ctx, act2.pause);
+
+            // While interacting with VR HUD laser pointer (blockVrTriggersForUi=true),
+            // VR triggers must not actuate robot mechanisms (while held grips/face buttons still behave normally).
+            const GameActions actUiBlocked = gi.Poll(nullInput, nullptr, gs, &left, &right, true);
+            TEST_EXPECT_FALSE(ctx, actUiBlocked.liftIntake);
+            TEST_EXPECT_TRUE(ctx, actUiBlocked.shoot);
+
+            // Swapped sticks & axis inversion
+            GameSettings swapCfg = gs;
+            swapCfg.ctrlSwapSticks = true;
+            swapCfg.ctrlInvertForward = true;
+            swapCfg.ctrlInvertRotate = true;
+            VR::VrControllerState leftSwap{};
+            VR::VrControllerState rightSwap{};
+            leftSwap.active = true;
+            rightSwap.active = true;
+            rightSwap.thumbstick = { 0.0f, 0.7f };  // now drives forward (inverted -> negative)
+            leftSwap.thumbstick = { 0.6f, 0.0f };   // now rotates (inverted -> positive!)
+            const GameActions actSwap = gi.Poll(nullInput, nullptr, swapCfg, &leftSwap, &rightSwap, false);
+            TEST_EXPECT_TRUE(ctx, actSwap.driveForward < -0.4);
+            TEST_EXPECT_TRUE(ctx, actSwap.rotate > 0.3);
+
+            TEST_EXPECT_TRUE(ctx, std::string(GameInput::KeyDisplayName(GLFW_KEY_SPACE)) == "Space");
+            TEST_EXPECT_TRUE(ctx, std::string(GameInput::KeyDisplayName(-1)) == "Unbound");
+        }
+
+        // 3. MatchFlow with REBUILT Block_Field: 5s AutoGrace and driver lockout during Auto + AutoGrace
+        {
+            Field::FieldManifest rebuilt;
+            std::string err;
+            std::string rPath = "FRCBananaSim/Resources/Fields/REBUILT Block_Field/field.json";
+            if (!std::filesystem::exists(rPath)) rPath = "../" + rPath;
+            TEST_EXPECT_TRUE(ctx, Field::LoadFieldManifest(rPath, rebuilt, err));
+            if (Field::LoadFieldManifest(rPath, rebuilt, err))
+            {
+                const auto& t = rebuilt.matchTiming;
+                TEST_EXPECT_NEAR(ctx, t.postAutoGraceS, 5.0, 1e-6);
+                TEST_EXPECT_NEAR(ctx, MatchFlow::TotalDurationS(t), 155.0, 1e-6);
+
+                // Auto (0..20s): driver locked out
+                TEST_EXPECT_TRUE(ctx, MatchFlow::IsAutonomous(t, 10.0));
+                TEST_EXPECT_FALSE(ctx, MatchFlow::IsAutoGrace(t, 10.0));
+                TEST_EXPECT_FALSE(ctx, MatchFlow::DriverControlAllowed(t, 10.0));
+
+                // 5s AutoGrace (20..25s): driver MUST NOT drive
+                TEST_EXPECT_FALSE(ctx, MatchFlow::IsAutonomous(t, 22.5));
+                TEST_EXPECT_TRUE(ctx, MatchFlow::IsAutoGrace(t, 22.5));
+                TEST_EXPECT_FALSE(ctx, MatchFlow::DriverControlAllowed(t, 20.1));
+                TEST_EXPECT_FALSE(ctx, MatchFlow::DriverControlAllowed(t, 24.9));
+
+                // Transition Shift starts at 25.0s: driver allowed
+                TEST_EXPECT_FALSE(ctx, MatchFlow::IsAutoGrace(t, 25.1));
+                TEST_EXPECT_TRUE(ctx, MatchFlow::DriverControlAllowed(t, 25.1));
+
+                // End of match (155.0s): driver locked out
+                TEST_EXPECT_TRUE(ctx, MatchFlow::IsFinished(t, 155.0));
+                TEST_EXPECT_FALSE(ctx, MatchFlow::DriverControlAllowed(t, 155.0));
+            }
+        }
+    }
+}

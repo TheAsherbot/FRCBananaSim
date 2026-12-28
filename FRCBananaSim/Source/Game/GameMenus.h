@@ -1,4 +1,5 @@
 #pragma once
+#include "Game/GameSettings.h"
 #include <string>
 
 namespace FRCBananaSim::Game
@@ -14,7 +15,10 @@ namespace FRCBananaSim::Game
         OpenQuality,
         Back,        // controls/quality -> previous menu
         MainMenu,    // pause/results -> main menu (match reset)
-        SetQuality   // qualityIndex in the result is the pick
+        SetQuality,  // qualityIndex in the result is the pick
+        ToggleVr,    // enter/exit OpenXR VR session
+        ToggleVrSeated,
+        RecenterVr
     };
 
     struct MenuResult
@@ -30,6 +34,16 @@ namespace FRCBananaSim::Game
         int qualityIndex = 2;
         bool fieldCentric = true;
         std::string cameraName;
+        bool vrCompiledIn = false;
+        bool vrActive = false;
+        bool vrSeated = false;
+        std::string vrStatus;
+        bool controllerConnected = false;
+        bool vrControllerConnected = false;
+        GameSettings* settings = nullptr;
+        int* rebindingSlot = nullptr;       // -1 = not listening, else 0..16 (kbd) or 0..11 (ctrl)
+        bool* rebindingController = nullptr;
+        bool* settingsChanged = nullptr;
     };
 
     const char* QualityName(int qualityIndex);

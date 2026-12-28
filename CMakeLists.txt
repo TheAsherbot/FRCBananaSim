@@ -581,6 +581,7 @@ target_link_libraries(MatchRecorder PRIVATE
 
 # Target: BananaGame (Game branch playable showcase; CMake-only, not in VS project)
 add_executable(BananaGame
+    FRCBananaSim/Source/Core/Engine.cpp
     FRCBananaSim/Source/Game/GameMain.cpp
     FRCBananaSim/Source/Game/GameApp.cpp
     FRCBananaSim/Source/Game/GameInput.cpp
@@ -730,6 +731,8 @@ set(TEST_SOURCES
     Tests/Interaction/ConfigurablePieceSpawnerTest.cpp
     FRCBananaSim/Source/Tools/MechanismBench/BenchPreset.cpp
     Tests/VR/VrCoreTests.cpp
+    Tests/Game/GameControlsAndFlowTest.cpp
+    FRCBananaSim/Source/Game/GameInput.cpp
 )
 
 add_executable(FRCBananaSim_Tests ${TEST_SOURCES})
@@ -837,6 +840,7 @@ add_test(NAME MechanismIsolationTest COMMAND FRCBananaSim_Tests --mechanism-isol
 add_test(NAME ConfigurablePieceSpawnerTest COMMAND FRCBananaSim_Tests --piece-spawner)
 add_test(NAME MechanismBenchSmokeTest COMMAND MechanismBench --smoke-test)
 add_test(NAME VrCoreTests COMMAND FRCBananaSim_Tests --vr)
+add_test(NAME GameControlsAndFlowTest COMMAND FRCBananaSim_Tests --game-controls)
 add_test(NAME AllTests COMMAND FRCBananaSim_Tests)
 # Tests use fixed ports/shared-memory names and repo-relative fixtures.
 # Run them from the source tree and never in parallel with each other.

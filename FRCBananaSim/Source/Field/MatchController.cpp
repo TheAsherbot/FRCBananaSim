@@ -7,11 +7,18 @@ std::string MatchController::Phase() const {
     const auto* s=scoring_.SegmentAt(matchElapsed_);
     return s?s->phase:"Finished";
 }
+double MatchController::ScoringMatchTimeS() const {
+    if (IsPostMatchGrace()) {
+        const auto& segs = manifest_.matchTiming.segments;
+        if (!segs.empty()) return std::max(0.0, segs.back().endS - 1e-4);
+    }
+    return matchElapsed_;
+}
 void MatchController::Update(double dtS,const DsState& ds){
     if (mode_==Mode::Practice){ practiceElapsed_+=dtS; return; }
     bool autoEnabled=ds.enabled&&ds.autonomous&&!ds.eStopped;
     if (autoEnabled&&!wasAutoEnabled_&&!matchRunning_){
-        matchRunning_=true; sawAuto_=true; matchElapsed_=0;
+        matchRunning_=true; sawAuto_=true; matchElapsed_=0; postMatchGraceRemaining_=0.0;
         if (ds.matchTimeValid) {
             // DS match time counts down in auto; infer configured duration.
             double inferred=ds.matchTime;
@@ -32,7 +39,15 @@ void MatchController::Update(double dtS,const DsState& ds){
                 matchElapsed_=fromDs; // sync, never fight DS
         }
         const auto& segs=manifest_.matchTiming.segments;
-        if (!segs.empty() && matchElapsed_>=segs.back().endS) matchRunning_=false;
+        if (!segs.empty() && matchElapsed_>=segs.back().endS) {
+            matchElapsed_=segs.back().endS;
+            matchRunning_=false;
+            if (postMatchSettleDuration_ > 0.0) {
+                postMatchGraceRemaining_ = postMatchSettleDuration_;
+            }
+        }
+    } else if (postMatchGraceRemaining_ > 0.0) {
+        postMatchGraceRemaining_ = std::max(0.0, postMatchGraceRemaining_ - dtS);
     }
 }
 }

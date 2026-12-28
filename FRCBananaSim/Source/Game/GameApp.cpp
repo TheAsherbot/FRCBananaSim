@@ -13,6 +13,7 @@
 #include "Game/RobotLogic/IntakeModule.h"
 #include "Game/RobotLogic/ShooterModule.h"
 #include "Game/RobotLogic/TurretModule.h"
+#include "Control/SimControlBoundary.h"
 #include "Core/Engine.h"
 #include "Core/SimulationWorld.h"
 #include "Core/ECS/Core/Scene.h"
@@ -22,6 +23,7 @@
 #include "Physics/Components/JointComponent.h"
 #include "Playground/RobotSession.h"
 #include "Renderer/Components/MeshComponent.h"
+#include "Renderer/GlApi.h"
 #include "Renderer/Renderer.h"
 #include "Renderer/Scene/FieldVisualBuilder.h"
 #include "Renderer/Scene/RobotVisualBuilder.h"
@@ -30,7 +32,11 @@
 #include "Robot/Mechanisms/Components/ArmComponent.h"
 #include "Robot/Mechanisms/Components/FlywheelComponent.h"
 #include "Telemetry/TelemeteryViewer/TelemetryManager.h"
+#include "Utils/DebugDraw.h"
 #include "Utils/Log.h"
+#include "VR/VrHudSurface.h"
+#include "VR/VrSession.h"
+#include "VR/VrStationRig.h"
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
 #include <imgui/imgui.h>
@@ -213,6 +219,8 @@ namespace FRCBananaSim::Game
         // absolute first so they keep meaning what they meant.
         const std::filesystem::path exeDir =
             ExeDirectory(argc > 0 ? argv[0] : nullptr);
+        bool cliStartVr = false;
+        bool cliVrSeated = false;
         std::vector<std::string> argStrings;
         std::vector<char*> argPtrs;
         {
@@ -229,6 +237,8 @@ namespace FRCBananaSim::Game
             for (int i = 0; i < argc; ++i)
             {
                 std::string arg = argv[i] ? argv[i] : "";
+                if (arg == "--vr") { cliStartVr = true; continue; }
+                if (arg == "--vr-seated") { cliVrSeated = true; continue; }
                 bool consumedValue = false;
                 for (const char* flag :
                      { "--robot", "--manifest", "--sidecar",
@@ -684,6 +694,57 @@ namespace FRCBananaSim::Game
         bool quit = false;
         bool showDebug = false; // F3 overlay, off by default
         MatchFlow::Countdown countdown;
+        int rebindingSlot = -1;
+        bool rebindingController = false;
+        bool settingsChanged = false;
+
+        // OpenXR PCVR + Oculus Touch integration (from Dev VR stack)
+        if (cliVrSeated) settings.vrSeated = true;
+        VR::VrSession vrSession;
+        VR::VrHudSurface vrHudSurface;
+        VR::VrHudQuadTransform vrHudQuad = VR::MakeDefaultDriverStationHudQuad();
+        VR::VrStageAnchor vrAnchor{};
+        std::string vrStatusMsg;
+        auto refreshVrAnchor = [&]()
+        {
+            vrAnchor = VR::ComputeStationStageAnchor(
+                fieldManifest, Control::AllianceStation::Blue2, settings.vrSeated);
+        };
+        refreshVrAnchor();
+        auto startVrSessionFn = [&]()
+        {
+            if (vrSession.IsActive()) return;
+            VR::VrSessionInitDesc desc{};
+            desc.appName = "BananaGame";
+            desc.resolutionScale = 0.85f;
+            if (vrSession.Initialize(desc))
+            {
+                vrHudSurface.Initialize(desc.hudQuadWidth, desc.hudQuadHeight);
+                refreshVrAnchor();
+                settings.vrEnabled = true;
+                saveSettings();
+                const auto& tel = vrSession.GetTelemetry();
+                vrStatusMsg = "VR Active: " + (tel.systemName.empty() ? std::string("OpenXR Headset") : tel.systemName);
+            }
+            else
+            {
+                vrStatusMsg = vrSession.GetLastError().empty()
+                    ? "OpenXR headset/runtime not found."
+                    : vrSession.GetLastError();
+            }
+        };
+        auto stopVrSessionFn = [&]()
+        {
+            vrHudSurface.Shutdown();
+            vrSession.Shutdown();
+            settings.vrEnabled = false;
+            saveSettings();
+            vrStatusMsg.clear();
+        };
+        if (cliStartVr || settings.vrEnabled)
+        {
+            startVrSessionFn();
+        }
 
         // Quality = renderer fidelity tier. The first-run default
         // (Medium, GameSettings) is the preset chosen to hold 60 FPS
@@ -733,6 +794,7 @@ namespace FRCBananaSim::Game
             world.ResetFieldPieces();
             if (auto* matchCtl = world.GetMatchController())
             {
+                matchCtl->SetPostMatchSettleDuration(3.0);
                 matchCtl->ClearScore();
                 // Start+Stop: mode Match with the clock at 0 and
                 // stopped; the countdown end calls StartMatch again.
@@ -752,30 +814,48 @@ namespace FRCBananaSim::Game
         {
             resetMatch();
             menuPage = MenuPage::Main;
+            rebindingSlot = -1;
             countdown.Start(3.0);
             state = State::Countdown;
         };
 
         Core::Engine engine(Session::kOuterStepHz, 0.0);
+        engine.SetFramePacingCallback([&]() -> bool
+        {
+            if (!vrSession.IsActive()) return false;
+            if (!vrSession.PollEvents())
+            {
+                stopVrSessionFn();
+                return false;
+            }
+            if (vrSession.IsSessionRunning())
+            {
+                return vrSession.WaitAndBeginFrame();
+            }
+            return false;
+        });
         engine.SetFixedUpdateCallback([&](double dt)
         {
             if (state != State::Playing) return;
             // Match clock/phase/scoring advance inside world.Step
-            // (MatchController + ScoringEngine); the game only gates
-            // driver input and stops stepping at the buzzer.
+            // (MatchController + ScoringEngine). Once the match ends,
+            // kill robot controls and keep counting balls for 3s.
             auto* matchCtl = world.GetMatchController();
             const double matchElapsedS =
                 matchCtl ? matchCtl->MatchElapsedS() : 0.0;
-            if (matchCtl && MatchFlow::IsFinished(
-                    fieldManifest.matchTiming, matchElapsedS))
+            const bool inPostGrace = matchCtl && matchCtl->IsPostMatchGrace();
+            const bool clockDone = matchCtl && MatchFlow::IsFinished(
+                fieldManifest.matchTiming, matchElapsedS);
+            if (clockDone && !inPostGrace)
                 return; // Update callback moves to Results
             const bool driverAllowed = !matchCtl ||
-                MatchFlow::DriverControlAllowed(
-                    fieldManifest.matchTiming, matchElapsedS);
+                (!inPostGrace && MatchFlow::DriverControlAllowed(
+                    fieldManifest.matchTiming, matchElapsedS));
             GameActions effective = actions;
             if (!driverAllowed)
             {
-                // Auto: sit still (zero demands, mechanisms idle).
+                // Auto, 5s AutoGrace, and 3s post-match settle: kill robot controls.
+                drive.Reset();
                 effective.driveForward = 0.0;
                 effective.driveLeft = 0.0;
                 effective.rotate = 0.0;
@@ -786,7 +866,7 @@ namespace FRCBananaSim::Game
             }
             simTimeS += dt;
             Control::SimInputs inputs{};
-            inputs.robotEnabled = true;
+            inputs.robotEnabled = driverAllowed;
             inputs.isAutonomous = matchCtl && MatchFlow::IsAutonomous(
                 fieldManifest.matchTiming, matchElapsedS);
             inputs.dsAttached = true;
@@ -795,8 +875,15 @@ namespace FRCBananaSim::Game
             // Playground/Main do before driving the plant directly).
             if (slot->robot.dispatcher)
                 slot->robot.dispatcher->SeedInputLimits(inputs);
-            drive.Apply(effective, slot->outputs.gyroYaw, slot->loadedSidecar,
-                        slot->outputs, inputs, dt);
+            if (driverAllowed)
+            {
+                drive.Apply(effective, slot->outputs.gyroYaw, slot->loadedSidecar,
+                            slot->outputs, inputs, dt);
+            }
+            else
+            {
+                Control::ClearMotorDemands(inputs);
+            }
 
             // True pose/velocity from the plant (engine -> NWU).
             const auto chassisWorld = Robot::LinkFrame::GetWorld(
@@ -870,7 +957,74 @@ namespace FRCBananaSim::Game
         engine.SetUpdateCallback([&](double dt)
         {
             if (renderer.ShouldClose() || quit) { engine.RequestExit(); return; }
-            actions = input.Poll(renderer.GetInput(), renderer.GetWindow());
+            const VR::VrControllerState* vrLeft = vrSession.IsActive() ? &vrSession.GetLeftController() : nullptr;
+            const VR::VrControllerState* vrRight = vrSession.IsActive() ? &vrSession.GetRightController() : nullptr;
+            const bool inMenu = (state == State::Menu || state == State::Paused || state == State::Results);
+
+            if (inMenu && menuPage == MenuPage::Controls && rebindingSlot >= 0)
+            {
+                if (!rebindingController)
+                {
+                    int capturedKey = -1;
+                    bool canceled = false;
+                    if (GameInput::CaptureNextKey(renderer.GetInput(), capturedKey, canceled))
+                    {
+                        if (!canceled)
+                        {
+                            int* keyPtrs[] = {
+                                &settings.keyForward, &settings.keyBackward, &settings.keyStrafeLeft,
+                                &settings.keyStrafeRight, &settings.keyRotateLeft, &settings.keyRotateRight,
+                                &settings.keyIntake, &settings.keyShoot, &settings.keyLiftIntake,
+                                &settings.keyFeedBall, &settings.keyToggleDriveFrame, &settings.keyCycleCameraNext,
+                                &settings.keyCycleCameraPrev, &settings.keyPause, &settings.keyRestart,
+                                &settings.keyToggleDebug, &settings.keyConfirm
+                            };
+                            if (rebindingSlot >= 0 && rebindingSlot < 17)
+                            {
+                                *keyPtrs[rebindingSlot] = capturedKey;
+                                saveSettings();
+                            }
+                        }
+                        rebindingSlot = -1;
+                    }
+                }
+                else
+                {
+                    ControllerControl capturedCtrl = ControllerControl::None;
+                    bool cleared = false;
+                    if (renderer.GetInput().WasKeyPressed(GLFW_KEY_ESCAPE))
+                    {
+                        rebindingSlot = -1;
+                    }
+                    else if (input.CaptureNextControllerControl(vrLeft, vrRight, settings.ctrlTriggerThreshold,
+                                                                capturedCtrl, cleared, renderer.GetInput()))
+                    {
+                        ControllerControl* ctrlPtrs[] = {
+                            &settings.ctrlIntake, &settings.ctrlShoot, &settings.ctrlAltShoot,
+                            &settings.ctrlLiftIntake, &settings.ctrlFeedBall, &settings.ctrlToggleDriveFrame,
+                            &settings.ctrlCycleCameraNext, &settings.ctrlCycleCameraPrev, &settings.ctrlPause,
+                            &settings.ctrlRestart, &settings.ctrlRecenterVr, &settings.ctrlConfirm
+                        };
+                        if (rebindingSlot >= 0 && rebindingSlot < 12)
+                        {
+                            *ctrlPtrs[rebindingSlot] = capturedCtrl;
+                            saveSettings();
+                        }
+                        rebindingSlot = -1;
+                    }
+                }
+                actions = GameActions{};
+            }
+            else
+            {
+                actions = input.Poll(renderer.GetInput(), renderer.GetWindow(), settings,
+                                     vrLeft, vrRight, inMenu && vrSession.IsActive());
+            }
+
+            if (actions.recenterVr && vrSession.IsActive())
+            {
+                VR::RecenterStageAnchor(vrAnchor, vrSession.GetLastHeadPoseStage());
+            }
             if (actions.toggleDriveFrame)
             {
                 drive.fieldCentric = !drive.fieldCentric;
@@ -897,14 +1051,20 @@ namespace FRCBananaSim::Game
                 state = State::Playing;
             else if (actions.pause && menuPage != MenuPage::Main &&
                      (state == State::Menu || state == State::Paused))
+            {
+                rebindingSlot = -1;
                 menuPage = MenuPage::Main;
+            }
 
             if (actions.restart && state != State::Menu) startCountdown();
             if (actions.confirm)
             {
                 if (menuPage != MenuPage::Main &&
                     (state == State::Menu || state == State::Paused))
+                {
+                    rebindingSlot = -1;
                     menuPage = MenuPage::Main;
+                }
                 else if (state == State::Menu) startCountdown();
                 else if (state == State::Paused) state = State::Playing;
                 else if (state == State::Results) startCountdown();
@@ -915,7 +1075,10 @@ namespace FRCBananaSim::Game
             if (state == State::Countdown && countdown.Update(dt))
             {
                 if (auto* matchCtl = world.GetMatchController())
+                {
+                    matchCtl->SetPostMatchSettleDuration(3.0);
                     matchCtl->StartMatch();
+                }
                 state = State::Playing;
             }
             if (state == State::Playing)
@@ -923,7 +1086,8 @@ namespace FRCBananaSim::Game
                 if (auto* matchCtl = world.GetMatchController();
                     matchCtl && MatchFlow::IsFinished(
                         fieldManifest.matchTiming,
-                        matchCtl->MatchElapsedS()))
+                        matchCtl->MatchElapsedS()) &&
+                    !matchCtl->IsPostMatchGrace())
                 {
                     matchCtl->StopMatch();
                     state = State::Results;
@@ -938,7 +1102,20 @@ namespace FRCBananaSim::Game
             camera.pitchDegrees = pose.pitchDeg;
             camera.orbitDistance = pose.distanceM;
             camera.fovDegrees = pose.fovDeg;
-            drive.fieldReferenceYawRad = cameras.FacingHeadingRad();
+            if (vrSession.IsActive())
+            {
+                double blueHeadingDeg = 0.0;
+                if (auto stIt = fieldManifest.allianceStations.find("Blue2");
+                    stIt != fieldManifest.allianceStations.end())
+                {
+                    blueHeadingDeg = stIt->second.camHeadingDeg;
+                }
+                drive.fieldReferenceYawRad = glm::radians(blueHeadingDeg);
+            }
+            else
+            {
+                drive.fieldReferenceYawRad = cameras.FacingHeadingRad();
+            }
         });
         engine.SetRenderCallback([&](double)
         {
@@ -1007,15 +1184,16 @@ namespace FRCBananaSim::Game
                 matchCtl ? matchCtl->Scoring().BlueScore() : 0;
             const int redScore =
                 matchCtl ? matchCtl->Scoring().RedScore() : 0;
+            const bool inPostGrace = matchCtl && matchCtl->IsPostMatchGrace();
 
-            // HUD: game timer, shift timer, blue/red points, phase.
-            // Nothing else (plan Q10).
-            if (state == State::Playing || state == State::Countdown)
-                DrawHud(ComputeHudState(fieldManifest.matchTiming,
-                                        displayMatchS,
-                                        blueScore, redScore));
-            if (state == State::Countdown)
-                DrawCountdown(countdown.DisplaySeconds());
+            HudState hudState = ComputeHudState(
+                fieldManifest.matchTiming, displayMatchS, blueScore, redScore);
+            if (state == State::Playing && inPostGrace)
+            {
+                hudState.phase = "Final Count";
+                hudState.gameRemainingS = 0.0;
+                hudState.shiftRemainingS = matchCtl->PostMatchGraceRemainingS();
+            }
 
             MenuInfo menuInfo;
             menuInfo.blueScore = blueScore;
@@ -1023,37 +1201,42 @@ namespace FRCBananaSim::Game
             menuInfo.qualityIndex = qualityIndex;
             menuInfo.fieldCentric = drive.fieldCentric;
             menuInfo.cameraName = cameras.Name();
-            MenuResult menu;
-            if (state == State::Menu || state == State::Paused)
+            menuInfo.vrCompiledIn = VR::VrSession::IsOpenXrCompiledIn();
+            menuInfo.vrActive = vrSession.IsActive();
+            menuInfo.vrSeated = settings.vrSeated;
+            menuInfo.vrStatus = vrStatusMsg;
+            menuInfo.controllerConnected = actions.controllerConnected;
+            menuInfo.vrControllerConnected = actions.vrControllerConnected;
+            menuInfo.settings = &settings;
+            menuInfo.rebindingSlot = &rebindingSlot;
+            menuInfo.rebindingController = &rebindingController;
+            menuInfo.settingsChanged = &settingsChanged;
+
+            MenuResult desktopMenu;
+            MenuResult vrMenu;
+            auto drawGameUi = [&](MenuResult& outMenu)
             {
-                if (menuPage == MenuPage::Controls)
-                    menu = DrawControlsScreen(menuInfo);
-                else if (menuPage == MenuPage::Quality)
-                    menu = DrawQualityMenu(menuInfo);
-                else if (state == State::Menu)
-                    menu = DrawMainMenu(menuInfo);
-                else
-                    menu = DrawPauseMenu(menuInfo);
-            }
-            else if (state == State::Results)
-                menu = DrawResultsMenu(menuInfo);
-            switch (menu.action)
-            {
-            case MenuAction::Play:
-            case MenuAction::Restart: startCountdown(); break;
-            case MenuAction::Resume: state = State::Playing; break;
-            case MenuAction::Quit: quit = true; break;
-            case MenuAction::OpenControls: menuPage = MenuPage::Controls; break;
-            case MenuAction::OpenQuality: menuPage = MenuPage::Quality; break;
-            case MenuAction::Back: menuPage = MenuPage::Main; break;
-            case MenuAction::MainMenu:
-                resetMatch();
-                menuPage = MenuPage::Main;
-                state = State::Menu;
-                break;
-            case MenuAction::SetQuality: applyQuality(menu.qualityIndex); break;
-            case MenuAction::None: break;
-            }
+                if (state == State::Playing || state == State::Countdown)
+                    DrawHud(hudState);
+                if (state == State::Countdown)
+                    DrawCountdown(countdown.DisplaySeconds());
+
+                if (state == State::Menu || state == State::Paused)
+                {
+                    if (menuPage == MenuPage::Controls)
+                        outMenu = DrawControlsScreen(menuInfo);
+                    else if (menuPage == MenuPage::Quality)
+                        outMenu = DrawQualityMenu(menuInfo);
+                    else if (state == State::Menu)
+                        outMenu = DrawMainMenu(menuInfo);
+                    else
+                        outMenu = DrawPauseMenu(menuInfo);
+                }
+                else if (state == State::Results)
+                    outMenu = DrawResultsMenu(menuInfo);
+            };
+
+            drawGameUi(desktopMenu);
 
             if (showDebug)
             {
@@ -1127,9 +1310,138 @@ namespace FRCBananaSim::Game
                 DrawDebugOverlay(lines);
             }
             renderer.EndFrame();
+
+            // Render OpenXR Stereo Eye Views + VR HUD/Menus Quad when VR headset is active
+            if (vrSession.IsActive())
+            {
+                bool submitHudQuad = false;
+                if (vrSession.ShouldRenderFrame())
+                {
+                    std::array<VR::VrEyeView, 2> eyeViews{};
+                    glm::mat4 cycView{ 1.0f };
+                    float unionFovDeg = 100.0f;
+                    float unionAspect = 1.15f;
+                    if (vrSession.LocateViewsAndControllers(
+                            vrAnchor, 0.05f, 300.0f,
+                            eyeViews, cycView, unionFovDeg, unionAspect))
+                    {
+                        const auto& rCtrl = vrSession.GetRightController();
+                        const auto& lCtrl = vrSession.GetLeftController();
+                        if (rCtrl.recenterJustPressed)
+                        {
+                            VR::RecenterStageAnchor(vrAnchor, vrSession.GetLastHeadPoseStage());
+                        }
+                        const auto& sub = renderSystemPtr->GetLastSubmission();
+                        renderer.PrepareSharedShadowPass(sub, cycView, unionFovDeg, unionAspect, 0.05f);
+
+                        const auto& aimCtrl = rCtrl.active ? rCtrl : lCtrl;
+                        VR::VrHudRayHit hudHit{};
+                        if (aimCtrl.active)
+                        {
+                            hudHit = VR::VrHudSurface::IntersectAimRayWithQuad(aimCtrl.aimPoseStage, vrHudQuad);
+                        }
+
+                        for (int eye = 0; eye < 2; ++eye)
+                        {
+                            uint32_t eyeFbo = 0;
+                            int eyeW = 0, eyeH = 0;
+                            bool eyeIsSrgb = true;
+                            if (!vrSession.AcquireEyeSwapchainFbo(eye, eyeFbo, eyeW, eyeH, eyeIsSrgb)) continue;
+
+                            Renderer::ExternalViewRenderDesc desc{};
+                            desc.targetFbo = eyeFbo;
+                            desc.width = eyeW;
+                            desc.height = eyeH;
+                            desc.viewMat = eyeViews[eye].viewMat;
+                            desc.projMat = eyeViews[eye].projMat;
+                            desc.cameraPos = eyeViews[eye].eyePosWorld;
+                            desc.fovDeg = unionFovDeg;
+                            desc.nearPlane = 0.05f;
+                            desc.updateShadows = false;
+                            desc.sampleShadows = true;
+                            desc.targetIsSrgb = eyeIsSrgb;
+                            desc.blitDepthToTarget = true;
+                            renderer.RenderExternalView(eye == 0 ? "game_vr_eye_0" : "game_vr_eye_1", desc, sub);
+
+                            if (aimCtrl.active && hudHit.hit &&
+                                (state == State::Menu || state == State::Paused || state == State::Results))
+                            {
+                                const glm::vec3 rayStart = aimCtrl.aimPoseWorld.position;
+                                const auto hitWorld = VR::TransformStagePoseToWorld(
+                                    vrAnchor, VR::VrPose{ hudHit.hitPosStage, glm::quat(1.0f, 0.0f, 0.0f, 0.0f) });
+                                Utils::DebugDraw::Line(rayStart, hitWorld.position,
+                                    glm::vec3(0.25f, 0.85f, 1.0f), false);
+                                glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(eyeFbo));
+                                glViewport(0, 0, eyeW, eyeH);
+                                renderer.FlushDebugDrawForView(
+                                    eyeViews[eye].viewMat, eyeViews[eye].projMat, true);
+                            }
+                            vrSession.ReleaseEyeSwapchain(eye);
+                        }
+
+                        if (vrHudSurface.IsInitialized())
+                        {
+                            uint32_t hudFbo = 0;
+                            int hudW = 0, hudH = 0;
+                            if (vrSession.AcquireHudQuadFbo(hudFbo, hudW, hudH))
+                            {
+                                const float frameDt = std::clamp(ImGui::GetIO().DeltaTime, 1.0f / 240.0f, 0.05f);
+                                vrHudSurface.RenderHudQuad(hudFbo, hudW, hudH, frameDt, aimCtrl, vrHudQuad, [&]()
+                                {
+                                    drawGameUi(vrMenu);
+                                });
+                                vrSession.ReleaseHudQuad();
+                                submitHudQuad = true;
+                            }
+                        }
+                    }
+                }
+                vrSession.EndFrame(submitHudQuad, vrHudQuad);
+            }
+
+            if (settingsChanged)
+            {
+                settingsChanged = false;
+                saveSettings();
+            }
+
+            const MenuResult activeMenu = (vrMenu.action != MenuAction::None) ? vrMenu : desktopMenu;
+            switch (activeMenu.action)
+            {
+            case MenuAction::Play:
+            case MenuAction::Restart: startCountdown(); break;
+            case MenuAction::Resume: state = State::Playing; break;
+            case MenuAction::Quit: quit = true; break;
+            case MenuAction::OpenControls: menuPage = MenuPage::Controls; break;
+            case MenuAction::OpenQuality: menuPage = MenuPage::Quality; break;
+            case MenuAction::Back: rebindingSlot = -1; menuPage = MenuPage::Main; break;
+            case MenuAction::MainMenu:
+                resetMatch();
+                rebindingSlot = -1;
+                menuPage = MenuPage::Main;
+                state = State::Menu;
+                break;
+            case MenuAction::SetQuality: applyQuality(activeMenu.qualityIndex); break;
+            case MenuAction::ToggleVr:
+                if (vrSession.IsActive()) stopVrSessionFn();
+                else startVrSessionFn();
+                break;
+            case MenuAction::ToggleVrSeated:
+                settings.vrSeated = !settings.vrSeated;
+                saveSettings();
+                refreshVrAnchor();
+                break;
+            case MenuAction::RecenterVr:
+                if (vrSession.IsActive())
+                    VR::RecenterStageAnchor(vrAnchor, vrSession.GetLastHeadPoseStage());
+                break;
+            case MenuAction::None: break;
+            }
         });
         presentLoading("Ready");
         engine.Run();
+        vrHudSurface.Shutdown();
+        vrSession.Shutdown();
         Telemetry::TelemetryManager::Get().Shutdown();
         return 0;
     }

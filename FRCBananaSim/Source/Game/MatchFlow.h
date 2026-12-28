@@ -78,15 +78,23 @@ namespace FRCBananaSim::Game::MatchFlow
         return seg && seg->phase == "Auto";
     }
 
-    // Driver input gate: the robot sits still through Auto (default
-    // until Asher picks a scripted auto); control opens at the first
-    // non-Auto segment, so AutoGrace scoring time is drivable.
+    inline bool IsAutoGrace(const Field::MatchTiming& timing,
+                            double matchElapsedS)
+    {
+        const auto* seg = SegmentAt(timing, matchElapsedS);
+        return seg && seg->phase == "AutoGrace";
+    }
+
+    // Driver input gate: the robot sits still through Auto and the
+    // 5s AutoGrace period while scored balls settle; control opens at
+    // Transition Shift / Teleop and locks out once the match ends.
     inline bool DriverControlAllowed(const Field::MatchTiming& timing,
                                      double matchElapsedS)
     {
         if (timing.segments.empty()) return true; // free practice
         if (IsFinished(timing, matchElapsedS)) return false;
-        return !IsAutonomous(timing, matchElapsedS);
+        return !IsAutonomous(timing, matchElapsedS) &&
+               !IsAutoGrace(timing, matchElapsedS);
     }
 
     // Pre-match countdown, ticked with frame dt while the world and

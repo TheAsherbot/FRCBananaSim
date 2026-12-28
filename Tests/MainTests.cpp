@@ -78,6 +78,7 @@
 #include "Robot/MechanismIsolationTest.h"
 #include "Interaction/ConfigurablePieceSpawnerTest.h"
 #include "VR/VrCoreTests.h"
+#include "Game/GameControlsAndFlowTest.h"
 
 #include <iostream>
 #include <string>
@@ -151,6 +152,7 @@ using FRCBananaSim::Tests::RunFleetBenchmarkTest;
 using FRCBananaSim::Tests::RunMechanismIsolationTest;
 using FRCBananaSim::Tests::RunConfigurablePieceSpawnerTest;
 using FRCBananaSim::Tests::RunVrCoreTests;
+using FRCBananaSim::Tests::RunGameControlsAndFlowTest;
 
 int main(int argc, char* argv[])
 {
@@ -540,6 +542,11 @@ int main(int argc, char* argv[])
             runAll = false;
             RunVrCoreTests(ctx);
         }
+        else if (arg == "--game-controls")
+        {
+            runAll = false;
+            RunGameControlsAndFlowTest(ctx);
+        }
         else
         {
             std::cerr << "Unknown test flag: " << arg << "\n";
@@ -612,6 +619,7 @@ int main(int argc, char* argv[])
         RunMechanismIsolationTest(ctx);
         RunConfigurablePieceSpawnerTest(ctx);
         RunVrCoreTests(ctx);
+        RunGameControlsAndFlowTest(ctx);
     }
 
     std::cout << "======================================\n";

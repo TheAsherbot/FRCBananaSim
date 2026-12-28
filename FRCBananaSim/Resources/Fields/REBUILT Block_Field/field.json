@@ -85876,7 +85876,7 @@
   ],
   "matchTiming": {
     "autoDurationS": 20.0,
-    "postAutoGraceS": 10.0,
+    "postAutoGraceS": 5.0,
     "segments": [
       {
         "activeAlliance": "Both",
@@ -85889,7 +85889,7 @@
       },
       {
         "activeAlliance": "Both",
-        "endS": 30.0,
+        "endS": 25.0,
         "name": "Auto Grace Period",
         "phase": "AutoGrace",
         "pointsMultiplier": 1.0,
@@ -85898,60 +85898,60 @@
       },
       {
         "activeAlliance": "Both",
-        "endS": 40.0,
+        "endS": 35.0,
         "name": "Transition Shift",
         "phase": "Teleop",
         "pointsMultiplier": 1.0,
-        "startS": 30.0,
+        "startS": 25.0,
         "zoneTypeFilter": ""
       },
       {
         "activeAlliance": "AutoLoser",
-        "endS": 65.0,
+        "endS": 60.0,
         "name": "Shift 1",
         "phase": "Teleop",
         "pointsMultiplier": 1.0,
-        "startS": 40.0,
+        "startS": 35.0,
         "zoneTypeFilter": ""
       },
       {
         "activeAlliance": "AutoWinner",
-        "endS": 90.0,
+        "endS": 85.0,
         "name": "Shift 2",
         "phase": "Teleop",
         "pointsMultiplier": 1.0,
-        "startS": 65.0,
+        "startS": 60.0,
         "zoneTypeFilter": ""
       },
       {
         "activeAlliance": "AutoLoser",
-        "endS": 115.0,
+        "endS": 110.0,
         "name": "Shift 3",
         "phase": "Teleop",
         "pointsMultiplier": 1.0,
-        "startS": 90.0,
+        "startS": 85.0,
         "zoneTypeFilter": ""
       },
       {
         "activeAlliance": "AutoWinner",
-        "endS": 140.0,
+        "endS": 135.0,
         "name": "Shift 4",
         "phase": "Teleop",
         "pointsMultiplier": 1.0,
-        "startS": 115.0,
+        "startS": 110.0,
         "zoneTypeFilter": ""
       },
       {
         "activeAlliance": "Both",
-        "endS": 160.0,
+        "endS": 155.0,
         "name": "End Game",
         "phase": "Teleop",
         "pointsMultiplier": 1.0,
-        "startS": 140.0,
+        "startS": 135.0,
         "zoneTypeFilter": ""
       }
     ],
-    "teleopDurationS": 140.0
+    "teleopDurationS": 130.0
   },
   "mirrorPlanes": [
     {

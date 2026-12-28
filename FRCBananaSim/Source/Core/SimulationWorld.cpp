@@ -1845,7 +1845,7 @@ namespace FRCBananaSim::Core
 
         matchController_->Update(dtS, dsState);
 
-        const double matchTimeS = matchController_->MatchElapsedS();
+        const double matchTimeS = matchController_->ScoringMatchTimeS();
         if (matchController_->Scoring().UpdateNoAlloc(
                 simTimeS_, matchTimeS, dsState.autonomous, evalPiecesScratch_, robotStatesScratch_))
         {

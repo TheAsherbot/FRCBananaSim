@@ -3731,5 +3731,63 @@ void RunFieldTest(TestContext& ctx){
     // GLB loader rejects garbage.
     Renderer::LoadedGlbModel model;
     TEST_EXPECT_FALSE(ctx, Renderer::LoadGlbModel("nope.glb",model));
+
+    // REBUILT Block_Field timing: 5s Auto Grace Period, no hub flash at end of Auto or Auto Grace,
+    // flash before Teleop shifts, and 3s post-match settle keeps counting balls then stops scoring.
+    {
+        FieldManifest rebuilt;
+        std::string rerr;
+        std::string rPath = "FRCBananaSim/Resources/Fields/REBUILT Block_Field/field.json";
+        if (!std::filesystem::exists(rPath)) rPath = "../" + rPath;
+        TEST_EXPECT_TRUE(ctx, LoadFieldManifest(rPath, rebuilt, rerr));
+        if (LoadFieldManifest(rPath, rebuilt, rerr))
+        {
+            TEST_EXPECT_NEAR(ctx, rebuilt.matchTiming.postAutoGraceS, 5.0, 1e-6);
+            ScoringEngine se(rebuilt);
+            se.SetMode(Mode::Match);
+            if (!rebuilt.indicatorLights.empty())
+            {
+                const auto& blueHub = rebuilt.indicatorLights[0];
+                // Solid lit during Auto end (18.5s) and Auto Grace end (23.5s) - no flash!
+                for (double tCheck : { 17.1, 17.4, 18.6, 18.9, 22.1, 22.4, 23.6, 23.9 })
+                {
+                    TEST_EXPECT_TRUE(ctx, se.IndicatorLit(blueHub, tCheck));
+                }
+                // Transition Shift ends at 35s -> flashes at 2 Hz in [32, 35)
+                TEST_EXPECT_TRUE(ctx, se.IndicatorLit(blueHub, 32.1));
+                TEST_EXPECT_FALSE(ctx, se.IndicatorLit(blueHub, 32.4));
+            }
+
+            // 3s Post-match settle window keeps scoring after buzzer, then stops at 3.0s
+            MatchController rmc(rebuilt);
+            rmc.SetPostMatchSettleDuration(3.0);
+            rmc.StartMatch();
+            const double endS = rebuilt.matchTiming.segments.back().endS;
+            DsState ds{ true, false, false, false, false, -1.0 };
+            rmc.Update(endS + 0.05, ds);
+            TEST_EXPECT_FALSE(ctx, rmc.MatchRunning());
+            TEST_EXPECT_TRUE(ctx, rmc.IsPostMatchGrace());
+
+            std::vector<PieceState> p = { { 1, {3.0, 4.0, 1.8}, {3.0, 4.0, 2.2}, true } };
+            for (const auto& z : rebuilt.scoringZones)
+            {
+                if (z.alliance == "Blue" && z.type == "PieceEntersZone")
+                {
+                    p[0].pos = z.centerM;
+                    p[0].prevPos = z.centerM + glm::dvec3(0.0, 0.0, 0.5);
+                    break;
+                }
+            }
+            const auto evDuring = rmc.Scoring().Update(endS + 0.5, rmc.ScoringMatchTimeS(), false, p, {});
+            TEST_EXPECT_TRUE(ctx, !evDuring.empty());
+
+            // Advance past 3.0s post-match settle -> scoring stops completely
+            rmc.Update(3.1, ds);
+            TEST_EXPECT_FALSE(ctx, rmc.IsPostMatchGrace());
+            std::vector<PieceState> p2 = { { 2, p[0].pos, p[0].prevPos, true } };
+            const auto evAfter = rmc.Scoring().Update(endS + 4.0, rmc.ScoringMatchTimeS(), false, p2, {});
+            TEST_EXPECT_TRUE(ctx, evAfter.empty());
+        }
+    }
 }
 }

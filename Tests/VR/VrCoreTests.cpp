@@ -514,6 +514,21 @@ namespace FRCBananaSim::Tests
             VR::VrGamepadDriver::BuildSwerveSimInputs(pad, out0, cfg, 0.0, in0);
             TEST_EXPECT_NEAR(ctx, in0.motorCommands[Robot::DeviceSlotMap::DriveSlot(0)].demand, 0.0, 1e-4);
             TEST_EXPECT_TRUE(ctx, std::abs(in0.motorCommands[Robot::DeviceSlotMap::SteerSlot(0)].demand) > 1.0);
+
+            // Oculus Touch extended state fields sanity check
+            VR::VrControllerState touchCtrl{};
+            touchCtrl.active = true;
+            touchCtrl.triggerValue = 0.85f;
+            touchCtrl.triggerPressed = true;
+            touchCtrl.gripValue = 0.90f;
+            touchCtrl.gripPressed = true;
+            touchCtrl.primaryButton = true;
+            touchCtrl.secondaryButton = true;
+            touchCtrl.thumbstickClick = true;
+            touchCtrl.menuButton = true;
+            touchCtrl.thumbstick = { 0.5f, -0.75f };
+            TEST_EXPECT_TRUE(ctx, touchCtrl.active && touchCtrl.gripPressed && touchCtrl.primaryButton &&
+                                  touchCtrl.secondaryButton && touchCtrl.thumbstickClick && touchCtrl.menuButton);
         }
     } // namespace
 

@@ -156,6 +156,7 @@ bool ScoringEngine::IndicatorLit(const IndicatorLight& o,
     // gated zone is active. Flashes in the last seconds
     // before either condition ends.
     double secondsLeft=1e30;
+    bool suppressAutoOrGraceFlash = false;
     if (!o.segmentNames.empty()) {
         bool inAny=false;
         for (auto& seg: manifest_.matchTiming.segments) {
@@ -165,7 +166,11 @@ bool ScoringEngine::IndicatorLit(const IndicatorLight& o,
             if (!selected) continue;
             if (t<seg.startS||t>=seg.endS) continue;
             inAny=true;
-            secondsLeft=std::min(secondsLeft,seg.endS-t);
+            if (seg.phase == "Auto" || seg.phase == "AutoGrace") {
+                suppressAutoOrGraceFlash = true;
+            } else {
+                secondsLeft=std::min(secondsLeft,seg.endS-t);
+            }
         }
         if (!inAny) return false;
     }
@@ -174,8 +179,10 @@ bool ScoringEngine::IndicatorLit(const IndicatorLight& o,
         for (auto& z: manifest_.scoringZones)
             if (z.id==o.zoneId) zone=&z;
         if (!zone||!ZoneActive(*zone,t)) return false;
-        secondsLeft=std::min(secondsLeft,
-            SecondsUntilZoneInactive(*zone,t));
+        if (!suppressAutoOrGraceFlash) {
+            secondsLeft=std::min(secondsLeft,
+                SecondsUntilZoneInactive(*zone,t));
+        }
     }
     if (o.flashLastS>0 && o.flashHz>0 &&
         secondsLeft<=o.flashLastS) {

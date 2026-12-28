@@ -17,12 +17,16 @@ public:
     double PracticeElapsedS() const { return practiceElapsed_; }
     double MatchElapsedS() const { return matchElapsed_; }
     bool MatchRunning() const { return matchRunning_; }
+    void SetPostMatchSettleDuration(double seconds) { postMatchSettleDuration_ = seconds > 0.0 ? seconds : 0.0; }
+    bool IsPostMatchGrace() const { return mode_ == Mode::Match && !matchRunning_ && postMatchGraceRemaining_ > 0.0; }
+    double PostMatchGraceRemainingS() const { return postMatchGraceRemaining_; }
+    double ScoringMatchTimeS() const;
     // Manual start from Main's Start Match button: clock
     // runs from 0 without waiting for DS auto enable.
     void StartMatch(){ mode_=Mode::Match;
         scoring_.SetMode(Mode::Match);
-        matchRunning_=true; sawAuto_=true; matchElapsed_=0; }
-    void StopMatch(){ matchRunning_=false; }
+        matchRunning_=true; sawAuto_=true; matchElapsed_=0; postMatchGraceRemaining_=0.0; }
+    void StopMatch(){ matchRunning_=false; postMatchGraceRemaining_=0.0; }
     std::string Phase() const;
     const std::string& TimingWarning() const { return warning_; }
     PoseConfig& PracticePose(){ return practicePose_; }
@@ -38,6 +42,7 @@ public:
 private:
     FieldManifest manifest_; ScoringEngine scoring_; Mode mode_=Mode::Practice;
     PoseConfig practicePose_; double practiceElapsed_=0, matchElapsed_=0;
+    double postMatchSettleDuration_=0.0, postMatchGraceRemaining_=0.0;
     bool wasAutoEnabled_=false, matchRunning_=false, sawAuto_=false;
     std::string warning_; uint64_t poseResetSeq_=0;
 };

@@ -30,7 +30,7 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "FRCBananaSim", "Source")
 PACK = os.path.join(ROOT, "FRCBananaSim", "Resources", "Fields",
-                    "Block_Field", "field.json")
+                    "REBUILT Block_Field", "field.json")
 
 
 def cpp_str(s):
@@ -190,11 +190,11 @@ int main()
             mc.Scoring().BlueScore(), mc.Scoring().RedScore());
     };
 
-    // Auto: driver locked out, both hubs active.
+    // Auto: driver locked out, both hubs active, no hub flash at end of Auto.
     {
         auto hud = hudAt();
         Check("hud_auto_phase", hud.phase == "Auto", hud.phase);
-        Check("hud_auto_game_timer", Game::FormatClock(hud.gameRemainingS) == "2:40",
+        Check("hud_auto_game_timer", Game::FormatClock(hud.gameRemainingS) == "2:35",
               Game::FormatClock(hud.gameRemainingS));
         Check("hud_auto_shift_timer", Game::FormatClock(hud.shiftRemainingS) == "0:20",
               Game::FormatClock(hud.shiftRemainingS));
@@ -204,45 +204,51 @@ int main()
         Check("auto_blue_score_1", mc.Scoring().BlueScore() == 1);
         Check("auto_blue_light_lit",
               mc.Scoring().IndicatorLit(m.indicatorLights[0], 10.0));
+        Check("auto_no_flash_end",
+              mc.Scoring().IndicatorLit(m.indicatorLights[0], 18.4));
     }
-    // AutoGrace: control opens, scoring still counts.
-    advanceTo(25.0);
+    // AutoGrace (5s: 20..25): driver still locked out, scoring still counts, no hub flash at end.
+    advanceTo(22.0);
     {
         auto hud = hudAt();
         Check("grace_phase", hud.phase == "Auto Grace Period", hud.phase);
-        Check("grace_driver_allowed",
-              Game::MatchFlow::DriverControlAllowed(timing, mc.MatchElapsedS()));
+        Check("grace_driver_locked",
+              !Game::MatchFlow::DriverControlAllowed(timing, mc.MatchElapsedS()));
         Check("grace_blue_hub_scores", dropIntoBlueHub(mc.MatchElapsedS()) == 1);
+        Check("grace_no_flash_end",
+              mc.Scoring().IndicatorLit(m.indicatorLights[0], 23.4));
     }
-    // Transition shift: both active.
-    advanceTo(35.0);
+    // Transition shift (25..35): control opens, both active, flashes before shift 1.
+    advanceTo(30.0);
     Check("transition_phase", hudAt().phase == "Transition Shift", hudAt().phase);
+    Check("transition_driver_allowed",
+          Game::MatchFlow::DriverControlAllowed(timing, mc.MatchElapsedS()));
     Check("transition_blue_hub_scores", dropIntoBlueHub(mc.MatchElapsedS()) == 1);
-    // Shift 1: blue won auto (3-0), so AutoLoser=Red and the blue
+    Check("transition_flash_end",
+          !mc.Scoring().IndicatorLit(m.indicatorLights[0], 32.4));
+    // Shift 1 (35..60): blue won auto, so AutoLoser=Red and the blue
     // hub is gated OFF; its indicator light goes dark.
-    advanceTo(50.0);
+    advanceTo(45.0);
     {
         auto hud = hudAt();
         Check("shift1_phase", hud.phase == "Shift 1", hud.phase);
-        // Exact-time HUD math (the stepped clock lands within a
-        // 0.05 s tick of 50, which ceils to 0:16).
-        auto hud50 = Game::ComputeHudState(timing, 50.0, 0, 0);
-        Check("shift1_shift_timer", Game::FormatClock(hud50.shiftRemainingS) == "0:15",
-              Game::FormatClock(hud50.shiftRemainingS));
+        auto hud45 = Game::ComputeHudState(timing, 45.0, 0, 0);
+        Check("shift1_shift_timer", Game::FormatClock(hud45.shiftRemainingS) == "0:15",
+              Game::FormatClock(hud45.shiftRemainingS));
         Check("shift1_blue_hub_gated_off", dropIntoBlueHub(mc.MatchElapsedS()) == 0);
         Check("shift1_blue_light_dark",
-              !mc.Scoring().IndicatorLit(m.indicatorLights[0], 50.0));
+              !mc.Scoring().IndicatorLit(m.indicatorLights[0], 45.0));
         Check("shift1_red_light_lit",
-              mc.Scoring().IndicatorLit(m.indicatorLights[1], 50.0));
+              mc.Scoring().IndicatorLit(m.indicatorLights[1], 45.0));
     }
-    // Shift 2: AutoWinner=Blue, hub back on.
-    advanceTo(75.0);
+    // Shift 2 (60..85): AutoWinner=Blue, hub back on.
+    advanceTo(70.0);
     Check("shift2_phase", hudAt().phase == "Shift 2", hudAt().phase);
     Check("shift2_blue_hub_scores", dropIntoBlueHub(mc.MatchElapsedS()) == 1);
     Check("shift2_blue_light_lit",
-          mc.Scoring().IndicatorLit(m.indicatorLights[0], 75.0));
-    // End Game: both active, final scoring.
-    advanceTo(150.0);
+          mc.Scoring().IndicatorLit(m.indicatorLights[0], 70.0));
+    // End Game (135..155): both active, final scoring.
+    advanceTo(145.0);
     Check("endgame_phase", hudAt().phase == "End Game", hudAt().phase);
     Check("endgame_blue_hub_scores", dropIntoBlueHub(mc.MatchElapsedS()) == 1);
     Check("final_blue_score", mc.Scoring().BlueScore() == 5,

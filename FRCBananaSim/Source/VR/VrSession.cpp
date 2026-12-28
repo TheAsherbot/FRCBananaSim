@@ -103,15 +103,20 @@ namespace FRCBananaSim::VR
         XrActionSet actionSet = XR_NULL_HANDLE;
         XrAction aimPoseAction = XR_NULL_HANDLE;
         XrAction triggerAction = XR_NULL_HANDLE;
+        XrAction gripAction = XR_NULL_HANDLE;
         XrAction thumbstickAction = XR_NULL_HANDLE;
-        XrAction recenterAction = XR_NULL_HANDLE;
-        XrAction modeToggleAction = XR_NULL_HANDLE;
+        XrAction thumbstickClickAction = XR_NULL_HANDLE;
+        XrAction primaryBtnAction = XR_NULL_HANDLE;
+        XrAction secondaryBtnAction = XR_NULL_HANDLE;
+        XrAction menuBtnAction = XR_NULL_HANDLE;
+        XrAction simpleRecenterAction = XR_NULL_HANDLE;
         XrPath handPaths[2]{ XR_NULL_PATH, XR_NULL_PATH }; // 0 = left, 1 = right
         XrSpace handAimSpaces[2]{ XR_NULL_HANDLE, XR_NULL_HANDLE };
 
         bool prevTriggerPressed[2]{ false, false };
-        bool prevRecenterPressed = false;
-        bool prevModeTogglePressed = false;
+        bool prevGripPressed[2]{ false, false };
+        bool prevSecondaryBtn[2]{ false, false };
+        bool prevSimpleRecenter = false;
 
         std::string XrErrorString(XrResult res, const char* where) const
         {
@@ -267,9 +272,13 @@ namespace FRCBananaSim::VR
 
             makeAction(XR_ACTION_TYPE_POSE_INPUT, "aim_pose", "Controller Aim", 2, handPaths, aimPoseAction);
             makeAction(XR_ACTION_TYPE_FLOAT_INPUT, "trigger", "Trigger", 2, handPaths, triggerAction);
+            makeAction(XR_ACTION_TYPE_FLOAT_INPUT, "grip", "Grip", 2, handPaths, gripAction);
             makeAction(XR_ACTION_TYPE_VECTOR2F_INPUT, "thumbstick", "Thumbstick", 2, handPaths, thumbstickAction);
-            makeAction(XR_ACTION_TYPE_BOOLEAN_INPUT, "recenter", "Recenter View", 0, nullptr, recenterAction);
-            makeAction(XR_ACTION_TYPE_BOOLEAN_INPUT, "mode_toggle", "Toggle HUD Mode", 0, nullptr, modeToggleAction);
+            makeAction(XR_ACTION_TYPE_BOOLEAN_INPUT, "thumbstick_click", "Thumbstick Click", 2, handPaths, thumbstickClickAction);
+            makeAction(XR_ACTION_TYPE_BOOLEAN_INPUT, "primary_btn", "Primary Button (A/X)", 2, handPaths, primaryBtnAction);
+            makeAction(XR_ACTION_TYPE_BOOLEAN_INPUT, "secondary_btn", "Secondary Button (B/Y)", 2, handPaths, secondaryBtnAction);
+            makeAction(XR_ACTION_TYPE_BOOLEAN_INPUT, "menu_btn", "Menu Button", 0, nullptr, menuBtnAction);
+            makeAction(XR_ACTION_TYPE_BOOLEAN_INPUT, "simple_recenter", "Simple Recenter", 0, nullptr, simpleRecenterAction);
 
             auto pathOf = [&](const char* p) {
                 XrPath out = XR_NULL_PATH;
@@ -284,10 +293,17 @@ namespace FRCBananaSim::VR
                     { aimPoseAction, pathOf("/user/hand/right/input/aim/pose") },
                     { triggerAction, pathOf("/user/hand/left/input/trigger/value") },
                     { triggerAction, pathOf("/user/hand/right/input/trigger/value") },
+                    { gripAction, pathOf("/user/hand/left/input/squeeze/value") },
+                    { gripAction, pathOf("/user/hand/right/input/squeeze/value") },
                     { thumbstickAction, pathOf("/user/hand/left/input/thumbstick") },
                     { thumbstickAction, pathOf("/user/hand/right/input/thumbstick") },
-                    { recenterAction, pathOf("/user/hand/right/input/b/click") },
-                    { modeToggleAction, pathOf("/user/hand/left/input/y/click") },
+                    { thumbstickClickAction, pathOf("/user/hand/left/input/thumbstick/click") },
+                    { thumbstickClickAction, pathOf("/user/hand/right/input/thumbstick/click") },
+                    { primaryBtnAction, pathOf("/user/hand/left/input/x/click") },
+                    { primaryBtnAction, pathOf("/user/hand/right/input/a/click") },
+                    { secondaryBtnAction, pathOf("/user/hand/left/input/y/click") },
+                    { secondaryBtnAction, pathOf("/user/hand/right/input/b/click") },
+                    { menuBtnAction, pathOf("/user/hand/left/input/menu/click") },
                 };
                 XrInteractionProfileSuggestedBinding sb{ XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING };
                 sb.interactionProfile = pathOf("/interaction_profiles/oculus/touch_controller");
@@ -302,7 +318,7 @@ namespace FRCBananaSim::VR
                     { aimPoseAction, pathOf("/user/hand/left/input/aim/pose") },
                     { aimPoseAction, pathOf("/user/hand/right/input/aim/pose") },
                     { triggerAction, pathOf("/user/hand/right/input/select/click") },
-                    { recenterAction, pathOf("/user/hand/left/input/menu/click") },
+                    { simpleRecenterAction, pathOf("/user/hand/left/input/menu/click") },
                 };
                 XrInteractionProfileSuggestedBinding sb{ XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING };
                 sb.interactionProfile = pathOf("/interaction_profiles/khr/simple_controller");
@@ -383,6 +399,15 @@ namespace FRCBananaSim::VR
                 dst.triggerPressed = pressed;
                 prevTriggerPressed[idx] = pressed;
 
+                gi.action = gripAction;
+                XrActionStateFloat grip{ XR_TYPE_ACTION_STATE_FLOAT };
+                dst.gripValue = (XR_SUCCEEDED(xrGetActionStateFloat(session, &gi, &grip)) && grip.isActive)
+                    ? grip.currentState : 0.0f;
+                const bool gripDown = dst.gripValue > 0.65f;
+                dst.gripJustPressed = gripDown && !prevGripPressed[idx];
+                dst.gripPressed = gripDown;
+                prevGripPressed[idx] = gripDown;
+
                 gi.action = thumbstickAction;
                 XrActionStateVector2f stick{ XR_TYPE_ACTION_STATE_VECTOR2F };
                 if (XR_SUCCEEDED(xrGetActionStateVector2f(session, &gi, &stick)) && stick.isActive)
@@ -393,36 +418,63 @@ namespace FRCBananaSim::VR
                 {
                     dst.thumbstick = glm::vec2(0.0f);
                 }
+
+                gi.action = thumbstickClickAction;
+                XrActionStateBoolean stickClk{ XR_TYPE_ACTION_STATE_BOOLEAN };
+                dst.thumbstickClick = (XR_SUCCEEDED(xrGetActionStateBoolean(session, &gi, &stickClk)) &&
+                                       stickClk.isActive && stickClk.currentState == XR_TRUE);
+
+                gi.action = primaryBtnAction;
+                XrActionStateBoolean prim{ XR_TYPE_ACTION_STATE_BOOLEAN };
+                dst.primaryButton = (XR_SUCCEEDED(xrGetActionStateBoolean(session, &gi, &prim)) &&
+                                     prim.isActive && prim.currentState == XR_TRUE);
+
+                gi.action = secondaryBtnAction;
+                XrActionStateBoolean sec{ XR_TYPE_ACTION_STATE_BOOLEAN };
+                const bool secDown = (XR_SUCCEEDED(xrGetActionStateBoolean(session, &gi, &sec)) &&
+                                      sec.isActive && sec.currentState == XR_TRUE);
+                const bool secJust = secDown && !prevSecondaryBtn[idx];
+                prevSecondaryBtn[idx] = secDown;
+                dst.secondaryButton = secDown;
+
+                if (idx == 0)
+                {
+                    dst.modeToggleJustPressed = secJust;
+                }
+                else
+                {
+                    dst.recenterJustPressed = secJust;
+                }
             };
 
             readHand(0, leftCtrl);
             readHand(1, rightCtrl);
 
-            // Global buttons (recenter + mode toggle)
+            rightCtrl.modeToggleJustPressed = leftCtrl.modeToggleJustPressed;
+            leftCtrl.recenterJustPressed = rightCtrl.recenterJustPressed;
+
             {
                 XrActionStateGetInfo gi{ XR_TYPE_ACTION_STATE_GET_INFO };
-                gi.action = recenterAction;
+                gi.action = menuBtnAction;
                 XrActionStateBoolean st{ XR_TYPE_ACTION_STATE_BOOLEAN };
-                if (XR_SUCCEEDED(xrGetActionStateBoolean(session, &gi, &st)) && st.isActive)
-                {
-                    const bool pressed = (st.currentState == XR_TRUE);
-                    const bool just = pressed && !prevRecenterPressed;
-                    prevRecenterPressed = pressed;
-                    rightCtrl.recenterJustPressed = just;
-                    leftCtrl.recenterJustPressed = just;
-                }
+                leftCtrl.menuButton = (XR_SUCCEEDED(xrGetActionStateBoolean(session, &gi, &st)) &&
+                                       st.isActive && st.currentState == XR_TRUE);
+                rightCtrl.menuButton = leftCtrl.menuButton;
             }
             {
                 XrActionStateGetInfo gi{ XR_TYPE_ACTION_STATE_GET_INFO };
-                gi.action = modeToggleAction;
+                gi.action = simpleRecenterAction;
                 XrActionStateBoolean st{ XR_TYPE_ACTION_STATE_BOOLEAN };
                 if (XR_SUCCEEDED(xrGetActionStateBoolean(session, &gi, &st)) && st.isActive)
                 {
                     const bool pressed = (st.currentState == XR_TRUE);
-                    const bool just = pressed && !prevModeTogglePressed;
-                    prevModeTogglePressed = pressed;
-                    rightCtrl.modeToggleJustPressed = just;
-                    leftCtrl.modeToggleJustPressed = just;
+                    const bool just = pressed && !prevSimpleRecenter;
+                    prevSimpleRecenter = pressed;
+                    if (just)
+                    {
+                        rightCtrl.recenterJustPressed = true;
+                        leftCtrl.recenterJustPressed = true;
+                    }
                 }
             }
         }
