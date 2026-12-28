@@ -41,20 +41,20 @@
     "rig": {
       "arenaLengthM": 16.540000915527344,
       "arenaWidthM": 8.210000038146973,
-      "arrangement": 2,
-      "beamSpreadScale": 1.0,
-      "ceilingHeightM": 4.0,
+      "arrangement": 0,
+      "beamSpreadScale": 1.3,
+      "ceilingHeightM": 11.0,
       "criTint": 0.0,
       "customRgb": [
         1.0,
         0.9800000190734863,
         0.949999988079071
       ],
-      "fixtureType": 3,
+      "fixtureType": 4,
       "individualOverrides": [],
       "kelvin": 6500.0,
-      "lightCount": 2,
-      "masterIntensity": 1.0,
+      "lightCount": 6,
+      "masterIntensity": 1.15,
       "useCustomRgb": false
     },
     "shadows": {
@@ -131,20 +131,20 @@
       "rig": {
         "arenaLengthM": 16.540000915527344,
         "arenaWidthM": 8.210000038146973,
-        "arrangement": 2,
-        "beamSpreadScale": 1.0,
-        "ceilingHeightM": 4.0,
+        "arrangement": 0,
+        "beamSpreadScale": 1.3,
+        "ceilingHeightM": 11.0,
         "criTint": 0.0,
         "customRgb": [
           1.0,
           0.9800000190734863,
           0.949999988079071
         ],
-        "fixtureType": 3,
+        "fixtureType": 4,
         "individualOverrides": [],
         "kelvin": 6500.0,
-        "lightCount": 2,
-        "masterIntensity": 1.0,
+        "lightCount": 6,
+        "masterIntensity": 1.15,
         "useCustomRgb": false
       },
       "shadows": {

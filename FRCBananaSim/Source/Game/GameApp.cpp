@@ -952,6 +952,14 @@ namespace FRCBananaSim::Game
             profile.fidelityTier = kTiers[qualityIndex];
             profile.smartPbr.renderRobotGlbMeshes = false;
             profile.smartPbr.renderBumpersOnGlb = false;
+            // Full-field overhead arena lighting so all stations, trenches,
+            // depots, and corners are evenly lit without narrow center spots.
+            profile.rig.arrangement = Renderer::RigArrangement::UniformGrid;
+            profile.rig.fixtureType = Renderer::FixtureType::SkylightPanel;
+            profile.rig.lightCount = 6;
+            profile.rig.ceilingHeightM = 11.0f;
+            profile.rig.beamSpreadScale = 1.30f;
+            profile.rig.masterIntensity = 1.15f;
             renderer.ApplyRenderSettings(profile);
             settings.qualityIndex = qualityIndex;
             saveSettings();
