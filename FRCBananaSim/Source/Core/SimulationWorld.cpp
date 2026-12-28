@@ -1161,6 +1161,19 @@ namespace FRCBananaSim::Core
             slot.wsServer->Start();
         }
 
+        if (slot.config.enableNetworkHal)
+        {
+            const uint16_t netPort = (slot.config.netHalPort != 0)
+                ? slot.config.netHalPort
+                : static_cast<uint16_t>(Bridge::NetHal::kDefaultPort + slot.slotIndex);
+            slot.netHalBridge = std::make_unique<Bridge::NetworkHalBridge>(netPort);
+            if (slot.robot.dispatcher)
+            {
+                slot.netHalBridge->SetDispatcher(slot.robot.dispatcher);
+            }
+            slot.netHalBridge->Start();
+        }
+
         if (slot.robot.dispatcher)
         {
             slot.sharedBridge->SetDispatcher(slot.robot.dispatcher);
@@ -1175,6 +1188,11 @@ namespace FRCBananaSim::Core
         {
             slot.sharedBridge->Stop();
             slot.sharedBridge.reset();
+        }
+        if (slot.netHalBridge)
+        {
+            slot.netHalBridge->Stop();
+            slot.netHalBridge.reset();
         }
         if (slot.wsServer)
         {
@@ -1329,6 +1347,19 @@ namespace FRCBananaSim::Core
         if (slot.useDirectInputs)
         {
             slot.lastTransportState = Session::TransportState{};
+            return;
+        }
+        const bool localShmLive = slot.sharedBridge && slot.sharedBridge->IsClientConnected();
+        if (!localShmLive && slot.netHalBridge && slot.netHalBridge->IsClientConnected())
+        {
+            slot.netHalBridge->UpdateInputs(slot.inputs);
+            Session::TransportState st{};
+            st.active = Session::ActiveTransport::SharedMemory;
+            st.robotEnabled = slot.netHalBridge->DriverStationEnabled();
+            st.autonomous = slot.netHalBridge->Autonomous();
+            st.testMode = slot.netHalBridge->TestMode();
+            st.eStopped = slot.netHalBridge->EStopped();
+            slot.lastTransportState = st;
             return;
         }
         if (slot.sharedBridge)
@@ -2060,7 +2091,12 @@ namespace FRCBananaSim::Core
                 {
                     continue;
                 }
-                if (slot.sharedBridge)
+                const bool localShmLive = slot.sharedBridge && slot.sharedBridge->IsClientConnected();
+                if (!localShmLive && slot.netHalBridge && slot.netHalBridge->IsClientConnected())
+                {
+                    slot.netHalBridge->SendOutputs(slot.outputs);
+                }
+                else if (slot.sharedBridge)
                 {
                     Session::SendTransportOutputs(
                         slot.lastTransportState, *slot.sharedBridge, slot.wsServer.get(), slot.outputs);

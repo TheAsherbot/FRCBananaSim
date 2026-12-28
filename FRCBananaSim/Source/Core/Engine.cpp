@@ -79,6 +79,11 @@ namespace FRCBananaSim::Core
         this->postRenderCallback = std::move(postRenderCallBack);
     }
 
+    void Engine::SetFramePacingCallback(FramePacingCallback framePacingCallBack)
+    {
+        this->framePacingCallback = std::move(framePacingCallBack);
+    }
+
     void Engine::RequestExit()
     {
         SIM_LOG_INFO("Exit requested");
@@ -96,8 +101,9 @@ namespace FRCBananaSim::Core
 
         while (isRunning)
         {
+            const bool externallyPaced = framePacingCallback ? framePacingCallback() : false;
             std::uint32_t steps = fixedTimestep->Step();
-            if (steps == 0)
+            if (steps == 0 && !externallyPaced)
             {
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
                 continue;
@@ -180,7 +186,7 @@ namespace FRCBananaSim::Core
                     presentMs = std::chrono::duration<double, std::milli>(presentEnd - presentStart).count();
                 }
 
-                if (maxFrameRate > 0.0)
+                if (maxFrameRate > 0.0 && !externallyPaced)
                 {
                     SIM_PROFILE_SCOPE("FrameLimiter");
                     auto waitStart = std::chrono::high_resolution_clock::now();

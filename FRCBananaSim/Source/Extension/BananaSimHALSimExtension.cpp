@@ -34,11 +34,16 @@
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
 #else
+#include <arpa/inet.h>
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <netinet/in.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <unistd.h>
 #endif
 
@@ -105,6 +110,79 @@ std::unordered_map<std::string, std::vector<SimDeviceHandle>> g_devices; // kind
 std::unordered_set<std::string> g_ambiguous; // kind:id:subdevice ambiguous across simulator buses
 uint64_t g_droppedCommands = 0;
 uint64_t g_seenFeedback = 0;
+
+// Optional Phase 5 Wireless LAN mode (BANANASIM_NET_HOST=<ip[:port]>, default port 3310).
+// Uses the exact same binary wire header as Bridge::NetHal so robot code on a laptop
+// can drive a Standalone Meta Quest or remote VR PC over Wi-Fi at 200-500 Hz.
+constexpr uint32_t kNetHalMagic = 0x424E4834; // "BNH4"
+struct NetHalWireHeader {
+    uint32_t magic = kNetHalMagic;
+    uint16_t version = kVersion;
+    uint8_t type = 0;
+    uint8_t reserved = 0;
+    uint64_t seq = 0;
+};
+bool g_netMode = false;
+uintptr_t g_netSock = ~0ULL;
+sockaddr_in g_netPeer{};
+uint64_t g_netCmdSeq = 0;
+uint64_t g_netSeenFbSeq = 0;
+
+void SendNetCommandLocked() {
+    if (!g_netMode || g_netSock == ~0ULL) return;
+    const uint32_t entryCount = g_commands.count <= kMaxDevices ? g_commands.count : 0u;
+    const size_t bodyBytes = offsetof(CommandFrame, entries) +
+        static_cast<size_t>(entryCount) * sizeof(CommandEntry);
+    static thread_local std::vector<uint8_t> pkt;
+    pkt.resize(sizeof(NetHalWireHeader) + bodyBytes);
+    NetHalWireHeader hdr{};
+    hdr.type = 1; // CommandFrame
+    hdr.seq = ++g_netCmdSeq;
+    std::memcpy(pkt.data(), &hdr, sizeof(hdr));
+    std::memcpy(pkt.data() + sizeof(hdr), &g_commands, bodyBytes);
+#if defined(_WIN32)
+    sendto(static_cast<SOCKET>(g_netSock), reinterpret_cast<const char*>(pkt.data()),
+        static_cast<int>(pkt.size()), 0, reinterpret_cast<const sockaddr*>(&g_netPeer), sizeof(g_netPeer));
+#else
+    sendto(static_cast<int>(g_netSock), pkt.data(), pkt.size(), 0,
+        reinterpret_cast<const sockaddr*>(&g_netPeer), sizeof(g_netPeer));
+#endif
+}
+
+bool PollNetFeedback(FeedbackFrame& out) {
+    if (!g_netMode || g_netSock == ~0ULL) return false;
+    static thread_local std::vector<uint8_t> buf(32768);
+    bool gotAny = false;
+    for (int i = 0; i < 8; ++i) {
+        sockaddr_in from{};
+#if defined(_WIN32)
+        int fromLen = sizeof(from);
+        int n = recvfrom(static_cast<SOCKET>(g_netSock), reinterpret_cast<char*>(buf.data()),
+            static_cast<int>(buf.size()), 0, reinterpret_cast<sockaddr*>(&from), &fromLen);
+#else
+        socklen_t fromLen = sizeof(from);
+        ssize_t n = recvfrom(static_cast<int>(g_netSock), buf.data(), buf.size(), 0,
+            reinterpret_cast<sockaddr*>(&from), &fromLen);
+#endif
+        if (n <= 0) break;
+        constexpr size_t kMinBody = offsetof(FeedbackFrame, entries);
+        if (static_cast<size_t>(n) < sizeof(NetHalWireHeader) + kMinBody) continue;
+        NetHalWireHeader hdr{};
+        std::memcpy(&hdr, buf.data(), sizeof(hdr));
+        if (hdr.magic != kNetHalMagic || hdr.version != kVersion || hdr.type != 2) continue;
+        if (hdr.seq <= g_netSeenFbSeq) continue;
+        FeedbackFrame tmp{};
+        std::memcpy(&tmp, buf.data() + sizeof(hdr), kMinBody);
+        if (tmp.count > kMaxDevices) continue;
+        const size_t entryBytes = static_cast<size_t>(tmp.count) * sizeof(FeedbackEntry);
+        if (static_cast<size_t>(n) < sizeof(hdr) + kMinBody + entryBytes) continue;
+        if (entryBytes > 0) std::memcpy(tmp.entries, buf.data() + sizeof(hdr) + kMinBody, entryBytes);
+        g_netSeenFbSeq = hdr.seq;
+        out = tmp;
+        gotAny = true;
+    }
+    return gotAny;
+}
 
 uint64_t NowNs() {
     return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -178,7 +256,7 @@ void NoteDroppedLocked() {
 }
 struct HalMatchInfo { char eventName[64]; int32_t matchType; int32_t matchNumber; int32_t replayNumber; char gameSpecificMessage[64]; };
 void PublishCommandsLocked() {
-    if (!g_state) return;
+    if (!g_state && !g_netMode) return;
     g_commands.dsFlags =
         (g_hal.dsEnabled && g_hal.dsEnabled() ? kDsEnabled : 0U) |
         (g_hal.dsAutonomous && g_hal.dsAutonomous() ? kDsAutonomous : 0U) |
@@ -200,8 +278,12 @@ void PublishCommandsLocked() {
         if (g_commands.gameSpecificMessage[0]) g_commands.dsFlags |= kDsGameDataValid;
     }
     g_commands.droppedCount = static_cast<uint32_t>(g_droppedCommands);
-    Publish(g_state->commandSequence, g_state->commands, g_commands);
-    g_state->clientHeartbeatNs.store(NowNs(), std::memory_order_release);
+    if (g_netMode) {
+        SendNetCommandLocked();
+    } else if (g_state) {
+        Publish(g_state->commandSequence, g_state->commands, g_commands);
+        g_state->clientHeartbeatNs.store(NowNs(), std::memory_order_release);
+    }
 }
 // Returns nullptr on overflow (counted); never overwrites another
 // device's entry. Bus stays empty: SimDevice names carry no bus.
@@ -474,9 +556,19 @@ void ApplyPwmSamplesLocked(const PwmSample (&samples)[16]) {
 }
 void FeedbackLoop() {
     auto next = std::chrono::steady_clock::now();
+    const auto stepInterval = g_netMode ? std::chrono::milliseconds(2) : std::chrono::milliseconds(1);
     while (g_running.load()) {
-        next += std::chrono::milliseconds(1);
-        if (g_state) {
+        next += stepInterval;
+        if (g_netMode) {
+            FeedbackFrame frame;
+            if (PollNetFeedback(frame))
+                ApplyFeedback(frame);
+            PwmSample pwmSamples[16]{};
+            PollPwm(pwmSamples);
+            std::lock_guard<std::mutex> lock(g_mutex);
+            ApplyPwmSamplesLocked(pwmSamples);
+            PublishCommandsLocked(); // 500 Hz wireless UDP command/DS cadence
+        } else if (g_state) {
             g_state->clientHeartbeatNs.store(NowNs(), std::memory_order_release);
             FeedbackFrame frame;
             if (Read(g_state->feedbackSequence, g_state->feedback, frame, g_seenFeedback))
@@ -528,6 +620,39 @@ void LockstepLoop() {
         g_state->clientStepAckSeq.store(seq, std::memory_order_release);
     }
 }
+bool OpenNetworkTransport() {
+    std::string hostSpec = EnvVar("BANANASIM_NET_HOST");
+    if (hostSpec.empty()) return false;
+    std::string ip = hostSpec;
+    uint16_t port = 3310;
+    const size_t colon = hostSpec.rfind(':');
+    if (colon != std::string::npos) {
+        ip = hostSpec.substr(0, colon);
+        int parsed = std::atoi(hostSpec.substr(colon + 1).c_str());
+        if (parsed > 0 && parsed <= 65535) port = static_cast<uint16_t>(parsed);
+    }
+#if defined(_WIN32)
+    WSADATA wsa{};
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+    SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s == INVALID_SOCKET) return false;
+    u_long nonBlocking = 1;
+    ioctlsocket(s, FIONBIO, &nonBlocking);
+    g_netSock = static_cast<uintptr_t>(s);
+#else
+    int s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s < 0) return false;
+    fcntl(s, F_SETFL, O_NONBLOCK);
+    g_netSock = static_cast<uintptr_t>(s);
+#endif
+    std::memset(&g_netPeer, 0, sizeof(g_netPeer));
+    g_netPeer.sin_family = AF_INET;
+    g_netPeer.sin_port = htons(port);
+    if (inet_pton(AF_INET, ip.c_str(), &g_netPeer.sin_addr) != 1) return false;
+    g_netMode = true;
+    return true;
+}
+
 bool OpenSharedMemory() {
     std::string shmName = ShmName();
 #if defined(_WIN32)
@@ -613,7 +738,8 @@ extern "C" {
 __declspec(dllexport)
 #endif
 int HALSIM_InitExtension(void) {
-    if (!OpenSharedMemory() || !ResolveHal()) return 1; // non-fatal: robot code still runs
+    const bool transportOk = OpenNetworkTransport() || OpenSharedMemory();
+    if (!transportOk || !ResolveHal()) return 1; // non-fatal: robot code still runs
     g_hal.registerDeviceCreated("", nullptr, OnDeviceCreated, 1);
     if (g_hal.registerDeviceDestroyed)
         g_hal.registerDeviceDestroyed("", nullptr, OnDeviceDestroyed, 0);

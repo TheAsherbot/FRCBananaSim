@@ -70,7 +70,9 @@ bool IblEnvironment::Initialize(ShaderLibrary& shaders)
 {
     Shutdown();
 
+#if !FRCBANANASIM_USE_GLES
     glEnable(GL_TEXTURE_CUBE_MAP_SEAMLESS);
+#endif
 
     glGenFramebuffers(1, &captureFbo_);
     glGenRenderbuffers(1, &captureRbo_);

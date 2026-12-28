@@ -15,14 +15,18 @@
 #include "Utils/DebugDraw.h"
 #include "Utils/Log.h"
 
-#include <glad/glad.h>
+#include "Renderer/GlApi.h"
+#if !FRCBANANASIM_USE_GLES
 #include <GLFW/glfw3.h>
+#endif
 
 #include <imgui/imgui.h>
 #include <imgui/imgui_internal.h>
+#if !FRCBANANASIM_USE_GLES
 #include <imgui/backend/imgui_impl_glfw.h>
-#include <imgui/backend/imgui_impl_opengl3.h>
 #include <implot.h>
+#endif
+#include <imgui/backend/imgui_impl_opengl3.h>
 
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
@@ -1470,10 +1474,12 @@ namespace FRCBananaSim::Renderer
             glDepthMask(GL_TRUE);
             glDisable(GL_BLEND);
 
+#if !FRCBANANASIM_USE_GLES
             if (!writeVelocity && profile.diagnosticMode == DiagnosticChannelMode::WireframeOverlay)
             {
                 glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
             }
+#endif
 
             auto uploadPrevModels = [&](const PrimitiveInstance* instances, size_t count, const PbrUniformLocs& loc)
             {
@@ -1796,7 +1802,9 @@ namespace FRCBananaSim::Renderer
 
             glDepthMask(GL_TRUE);
             glDisable(GL_CULL_FACE);
+#if !FRCBANANASIM_USE_GLES
             glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+#endif
             glBindVertexArray(0);
         }
 
@@ -1982,7 +1990,10 @@ namespace FRCBananaSim::Renderer
             float fovDeg,
             float nearPlane,
             const RenderFrameSubmission& submission,
-            bool shadowsEnabled,
+            bool updateShadows,
+            bool sampleShadows,
+            bool targetIsSrgb,
+            bool blitDepthToTarget,
             bool showGrid,
             float gridHalfExtentM,
             float gridStepM)
@@ -1992,7 +2003,7 @@ namespace FRCBananaSim::Renderer
             const auto tPrepStart = frameProf ? std::chrono::high_resolution_clock::now()
                                               : std::chrono::high_resolution_clock::time_point{};
             const RenderProfile& profile = profileStore.globalProfile;
-            const ShadowProjectionMode effectiveShadowProj = shadowsEnabled
+            const ShadowProjectionMode effectiveShadowProj = sampleShadows
                 ? profile.shadows.projectionMode
                 : ShadowProjectionMode::Off;
             EnsureLights();
@@ -2033,7 +2044,7 @@ namespace FRCBananaSim::Renderer
                 Telemetry::SliceProfiler::Mutable().rendererPrepNs += static_cast<uint64_t>(
                     std::chrono::duration_cast<std::chrono::nanoseconds>(tShadowStart - tPrepStart).count());
             }
-            if (effectiveShadowProj != ShadowProjectionMode::Off)
+            if (updateShadows && effectiveShadowProj != ShadowProjectionMode::Off)
             {
                 RenderShadowPassForView(
                     submission,
@@ -2046,7 +2057,7 @@ namespace FRCBananaSim::Renderer
             }
             const auto tShadowEnd = std::chrono::high_resolution_clock::now();
             frameStats.shadowMs = std::chrono::duration<double, std::milli>(tShadowEnd - tShadowStart).count();
-            frameStats.shadowPasses = (effectiveShadowProj != ShadowProjectionMode::Off) ? shadowSystem.GetLastPassCount() : 0;
+            frameStats.shadowPasses = (updateShadows && effectiveShadowProj != ShadowProjectionMode::Off) ? shadowSystem.GetLastPassCount() : 0;
 
             const bool useHdrPipeline = (effectiveTier != RenderFidelityTier::LowLegacy
                 && effectiveTier != RenderFidelityTier::DiagnosticClay);
@@ -2064,6 +2075,9 @@ namespace FRCBananaSim::Renderer
             {
                 glBindFramebuffer(GL_FRAMEBUFFER, targetFbo);
                 glViewport(0, 0, outW, outH);
+#if !defined(__ANDROID__) && !defined(FRCBANANASIM_GLES)
+                if (targetIsSrgb) glEnable(GL_FRAMEBUFFER_SRGB);
+#endif
                 if (targetFbo != 0)
                 {
                     glClearColor(0.06f, 0.065f, 0.08f, 1.0f);
@@ -2138,6 +2152,9 @@ namespace FRCBananaSim::Renderer
                 glViewport(0, 0, outW, outH);
                 glDisable(GL_DEPTH_TEST);
                 glDisable(GL_BLEND);
+#if !defined(__ANDROID__) && !defined(FRCBANANASIM_GLES)
+                if (targetIsSrgb) glEnable(GL_FRAMEBUFFER_SRGB);
+#endif
 
                 const GLuint postProg = shaders.GetPostCompositeProgram();
                 glUseProgram(postProg);
@@ -2146,7 +2163,7 @@ namespace FRCBananaSim::Renderer
                 glUniform1i(cu.postToneMapMode, static_cast<int>(profile.postProcess.toneMapMode));
                 glUniform1f(cu.postExposure, profile.postProcess.exposureEv);
                 glUniform1f(cu.postBloomIntensity, doBloom ? profile.postProcess.bloomIntensity : 0.0f);
-                glUniform1f(cu.postGamma, profile.postProcess.gamma);
+                glUniform1f(cu.postGamma, targetIsSrgb ? 1.0f : profile.postProcess.gamma);
 
                 glActiveTexture(GL_TEXTURE0);
                 glBindTexture(GL_TEXTURE_2D, targetHdrColorTex);
@@ -2156,16 +2173,28 @@ namespace FRCBananaSim::Renderer
                 glBindVertexArray(postQuadVao);
                 glDrawArrays(GL_TRIANGLES, 0, 3);
                 glBindVertexArray(0);
+#if !defined(__ANDROID__) && !defined(FRCBANANASIM_GLES)
+                if (targetIsSrgb) glDisable(GL_FRAMEBUFFER_SRGB);
+#endif
 
-                // Blit HDR scene depth buffer to target FBO
-                glBindFramebuffer(GL_READ_FRAMEBUFFER, targetHdrFbo);
-                glBindFramebuffer(GL_DRAW_FRAMEBUFFER, targetFbo);
-                glBlitFramebuffer(0, 0, targetHdrW, targetHdrH, 0, 0, outW, outH, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
-                glBindFramebuffer(GL_FRAMEBUFFER, targetFbo);
+                if (blitDepthToTarget)
+                {
+                    // Blit HDR scene depth buffer to target FBO
+                    glBindFramebuffer(GL_READ_FRAMEBUFFER, targetHdrFbo);
+                    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, targetFbo);
+                    glBlitFramebuffer(0, 0, targetHdrW, targetHdrH, 0, 0, outW, outH, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+                    glBindFramebuffer(GL_FRAMEBUFFER, targetFbo);
+                }
 
                 glEnable(GL_DEPTH_TEST);
                 glEnable(GL_BLEND);
                 glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            }
+            else
+            {
+#if !defined(__ANDROID__) && !defined(FRCBANANASIM_GLES)
+                if (targetIsSrgb) glDisable(GL_FRAMEBUFFER_SRGB);
+#endif
             }
 
             const auto tPostEnd = std::chrono::high_resolution_clock::now();
@@ -2184,6 +2213,11 @@ namespace FRCBananaSim::Renderer
     Renderer::Renderer(int width, int height, const char* title, bool hiddenWindow)
         : impl(std::make_unique<Impl>())
     {
+#if FRCBANANASIM_USE_GLES
+        (void)width; (void)height; (void)title; (void)hiddenWindow;
+        SIM_LOG_FATAL("Renderer(width, height, title) requires GLFW; use Renderer(ExternalContext) on GLES/Android");
+        return;
+#else
         impl->hiddenWindow = hiddenWindow;
         impl->ownsContext = true;
 
@@ -2193,16 +2227,23 @@ namespace FRCBananaSim::Renderer
             return;
         }
 
-        glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
-        glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
-        glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-        glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GLFW_TRUE);
-        glfwWindowHint(GLFW_VISIBLE, hiddenWindow ? GLFW_FALSE : GLFW_TRUE);
-
-        impl->window = glfwCreateWindow(width, height, title, nullptr, nullptr);
+        // Request OpenGL 4.5 -> 4.3 Core first so OpenXR (Meta Quest Link requires >= 4.3)
+        // works out of the box, falling back gracefully to 3.3 Core on older drivers.
+        constexpr int kGlCandidates[][2] = { { 4, 5 }, { 4, 3 }, { 3, 3 } };
+        for (const auto& ver : kGlCandidates)
+        {
+            glfwDefaultWindowHints();
+            glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, ver[0]);
+            glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, ver[1]);
+            glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+            glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GLFW_TRUE);
+            glfwWindowHint(GLFW_VISIBLE, hiddenWindow ? GLFW_FALSE : GLFW_TRUE);
+            impl->window = glfwCreateWindow(width, height, title, nullptr, nullptr);
+            if (impl->window) break;
+        }
         if (!impl->window)
         {
-            SIM_LOG_FATAL("glfwCreateWindow() failed - check driver/GL 3.3 core support");
+            SIM_LOG_FATAL("glfwCreateWindow() failed - check driver/GL 3.3+ core support");
             glfwTerminate();
             return;
         }
@@ -2221,7 +2262,10 @@ namespace FRCBananaSim::Renderer
             glfwTerminate();
             return;
         }
-        SIM_LOG_INFO("OpenGL " << GLVersion.major << "." << GLVersion.minor << " loaded");
+        const char* glVendor = reinterpret_cast<const char*>(glGetString(GL_VENDOR));
+        const char* glRenderer = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
+        SIM_LOG_INFO("OpenGL " << GLVersion.major << "." << GLVersion.minor << " loaded ("
+            << (glVendor ? glVendor : "unknown") << " / " << (glRenderer ? glRenderer : "unknown") << ")");
 
         if (!impl->InitializeSharedGpuResources())
         {
@@ -2254,6 +2298,7 @@ namespace FRCBananaSim::Renderer
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         glfwSwapBuffers(impl->window);
         glfwPollEvents();
+#endif
     }
 
     Renderer::Renderer(ExternalContext externalContext)
@@ -2261,6 +2306,16 @@ namespace FRCBananaSim::Renderer
     {
         impl->ownsContext = false;
         impl->hiddenWindow = false;
+#if FRCBANANASIM_USE_GLES
+        (void)externalContext;
+        impl->window = nullptr;
+        if (!impl->InitializeSharedGpuResources())
+        {
+            return;
+        }
+        impl->valid = true;
+        impl->lastFrameTime = 0.0;
+#else
         impl->window = externalContext.window ? externalContext.window : glfwGetCurrentContext();
 
         if (!glfwGetCurrentContext())
@@ -2289,12 +2344,14 @@ namespace FRCBananaSim::Renderer
         }
         impl->valid = true;
         impl->lastFrameTime = glfwGetTime();
+#endif
     }
 
     Renderer::~Renderer()
     {
         if (impl && impl->valid)
         {
+#if !FRCBANANASIM_USE_GLES
             if (impl->ownsContext && ImGui::GetCurrentContext())
             {
                 ImGuiContext& g = *GImGui;
@@ -2309,6 +2366,9 @@ namespace FRCBananaSim::Renderer
             }
 
             if (impl->ownsContext || glfwGetCurrentContext() != nullptr)
+#else
+            if (true)
+#endif
             {
                 impl->iblEnvironment.Shutdown();
                 impl->shadowSystem.Shutdown();
@@ -2364,6 +2424,7 @@ namespace FRCBananaSim::Renderer
                 if (impl->prevModelsUbo) { glDeleteBuffers(1, &impl->prevModelsUbo); impl->prevModelsUbo = 0; }
             }
 
+#if !FRCBANANASIM_USE_GLES
             if (impl->ownsContext)
             {
                 if (impl->window)
@@ -2373,6 +2434,7 @@ namespace FRCBananaSim::Renderer
                 }
                 glfwTerminate();
             }
+#endif
             impl->valid = false;
         }
     }
@@ -2380,7 +2442,11 @@ namespace FRCBananaSim::Renderer
     bool Renderer::IsValid() const { return impl->valid; }
     bool Renderer::ShouldClose() const
     {
+#if FRCBANANASIM_USE_GLES
+        return !impl->valid;
+#else
         return !impl->valid || (impl->window && glfwWindowShouldClose(impl->window));
+#endif
     }
     Camera& Renderer::GetCamera() { return impl->camera; }
     const Camera& Renderer::GetCamera() const { return impl->camera; }
@@ -2500,6 +2566,9 @@ namespace FRCBananaSim::Renderer
 
     void Renderer::BeginFrame()
     {
+#if FRCBANANASIM_USE_GLES
+        return;
+#else
         if (!impl->valid || !impl->ownsContext) return;
 
         glfwPollEvents();
@@ -2530,6 +2599,7 @@ namespace FRCBananaSim::Renderer
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplGlfw_NewFrame();
         ImGui::NewFrame();
+#endif
     }
 
     bool Renderer::GetGlbFieldTransform(
@@ -2598,9 +2668,174 @@ namespace FRCBananaSim::Renderer
             impl->camera.nearPlane,
             submission,
             true,
+            true,
+            false,
+            true,
             false,
             10.0f,
             1.0f);
+    }
+
+    void Renderer::PrepareSharedShadowPass(
+        const RenderFrameSubmission& submission,
+        const glm::mat4& cyclopeanViewMat,
+        float unionFovDeg,
+        float unionAspect,
+        float nearPlane)
+    {
+        if (!impl->valid) return;
+        const RenderProfile& profile = impl->profileStore.globalProfile;
+        if (profile.shadows.projectionMode == ShadowProjectionMode::Off) return;
+
+        impl->EnsureLights();
+        impl->opaqueGlbEntriesScratch.resize(submission.opaqueGlbs.size());
+        for (size_t i = 0; i < submission.opaqueGlbs.size(); ++i)
+        {
+            impl->opaqueGlbEntriesScratch[i] = impl->LoadOrGetGlbModel(
+                submission.opaqueGlbs[i].path, submission.opaqueGlbs[i].scopeKey);
+        }
+        for (auto& [shape, mesh] : impl->primitives) mesh.uploadedInstanceCount = 0;
+        for (const auto& pv : submission.opaquePrimitives)
+        {
+            auto pit = impl->primitives.find(pv.shape);
+            if (pit != impl->primitives.end())
+            {
+                UploadPrimitiveInstances(pit->second, pv.instances, pv.count, impl->instanceUploadScratch);
+            }
+        }
+
+        GLint prevFbo = 0;
+        GLint prevViewport[4] = { 0, 0, impl->fbWidth, impl->fbHeight };
+        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
+        glGetIntegerv(GL_VIEWPORT, prevViewport);
+
+        impl->RenderShadowPassForView(
+            submission,
+            impl->opaqueGlbEntriesScratch,
+            profile,
+            cyclopeanViewMat,
+            unionFovDeg,
+            std::max(0.1f, unionAspect),
+            std::max(0.01f, nearPlane));
+
+        glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(prevFbo));
+        glViewport(prevViewport[0], prevViewport[1], prevViewport[2], prevViewport[3]);
+    }
+
+    void Renderer::RenderExternalView(
+        const std::string& scratchTargetId,
+        const ExternalViewRenderDesc& view,
+        const RenderFrameSubmission& submission)
+    {
+        if (!impl->valid) return;
+        const int w = std::max(1, view.width);
+        const int h = std::max(1, view.height);
+
+        GLint prevFbo = 0;
+        GLint prevViewport[4] = { 0, 0, impl->fbWidth, impl->fbHeight };
+        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
+        glGetIntegerv(GL_VIEWPORT, prevViewport);
+
+        Impl::ViewportGpuTarget& vp = impl->EnsureViewportTarget(scratchTargetId, w, h);
+
+        impl->RenderSceneInternal(
+            static_cast<GLuint>(view.targetFbo),
+            vp.hdrFbo,
+            vp.hdrColorTex,
+            vp.width,
+            vp.height,
+            vp.bloomFbo,
+            vp.bloomTex[0],
+            vp.bloomTex[1],
+            vp.bloomWidth,
+            vp.bloomHeight,
+            w,
+            h,
+            view.viewMat,
+            view.projMat,
+            view.cameraPos,
+            view.fovDeg,
+            view.nearPlane,
+            submission,
+            view.updateShadows,
+            view.sampleShadows,
+            view.targetIsSrgb,
+            view.blitDepthToTarget,
+            view.showGrid,
+            view.gridHalfExtentM,
+            view.gridStepM);
+
+        glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(prevFbo));
+        glViewport(prevViewport[0], prevViewport[1], prevViewport[2], prevViewport[3]);
+        glDisable(GL_CULL_FACE);
+#if !defined(__ANDROID__) && !defined(FRCBANANASIM_GLES)
+        glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+#endif
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glDepthMask(GL_TRUE);
+    }
+
+    void Renderer::FlushDebugDrawForView(const glm::mat4& viewMat, const glm::mat4& projMat, bool clearQueue)
+    {
+        if (!impl->valid) return;
+        const GLuint lineProg = impl->shaders.GetDebugLineProgram();
+        if (!lineProg) return;
+
+        auto& debugData = impl->debugDrawScratch;
+        if (clearQueue)
+        {
+            DebugDraw::SwapLines(debugData);
+        }
+        if (debugData.depthTestedLines.empty() && debugData.alwaysOnTopLines.empty()) return;
+
+        const auto& cu = impl->shaders.GetCommonUniformLocs();
+        glUseProgram(lineProg);
+        glUniformMatrix4fv(cu.debugLineView, 1, GL_FALSE, glm::value_ptr(viewMat));
+        glUniformMatrix4fv(cu.debugLineProjection, 1, GL_FALSE, glm::value_ptr(projMat));
+
+        glBindVertexArray(impl->debugLineVao);
+        glBindBuffer(GL_ARRAY_BUFFER, impl->debugLineVbo);
+
+        const GLsizei depthTestedCount = static_cast<GLsizei>(debugData.depthTestedLines.size());
+        const GLsizei alwaysOnTopCount = static_cast<GLsizei>(debugData.alwaysOnTopLines.size());
+
+        std::vector<DebugLineVertex> combined;
+        combined.reserve(debugData.depthTestedLines.size() + debugData.alwaysOnTopLines.size());
+        combined.insert(combined.end(), debugData.depthTestedLines.begin(), debugData.depthTestedLines.end());
+        combined.insert(combined.end(), debugData.alwaysOnTopLines.begin(), debugData.alwaysOnTopLines.end());
+
+        glBufferData(GL_ARRAY_BUFFER,
+            static_cast<GLsizeiptr>(combined.size() * sizeof(DebugLineVertex)),
+            combined.data(), GL_DYNAMIC_DRAW);
+
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(DebugLineVertex), reinterpret_cast<void*>(offsetof(DebugLineVertex, position)));
+        glEnableVertexAttribArray(1);
+        glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(DebugLineVertex), reinterpret_cast<void*>(offsetof(DebugLineVertex, color)));
+
+        if (depthTestedCount > 0)
+        {
+            glEnable(GL_DEPTH_TEST);
+            glDrawArrays(GL_LINES, 0, depthTestedCount);
+        }
+        if (alwaysOnTopCount > 0)
+        {
+            glDisable(GL_DEPTH_TEST);
+            glDrawArrays(GL_LINES, depthTestedCount, alwaysOnTopCount);
+            glEnable(GL_DEPTH_TEST);
+        }
+
+        glBindVertexArray(0);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+    }
+
+    void Renderer::ClearDebugDrawQueue()
+    {
+        auto& debugData = impl->debugDrawScratch;
+        DebugDraw::SwapLines(debugData);
+        debugData.depthTestedLines.clear();
+        debugData.alwaysOnTopLines.clear();
     }
 
     uint32_t Renderer::RenderViewport(
@@ -2686,6 +2921,9 @@ namespace FRCBananaSim::Renderer
             cam.nearPlane,
             mergedSub,
             opt.shadowsEnabled,
+            opt.shadowsEnabled,
+            false,
+            true,
             opt.showGrid,
             opt.gridHalfExtentM,
             opt.gridStepM);
@@ -2693,7 +2931,9 @@ namespace FRCBananaSim::Renderer
         glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(prevFbo));
         glViewport(prevViewport[0], prevViewport[1], prevViewport[2], prevViewport[3]);
         glDisable(GL_CULL_FACE);
+#if !FRCBANANASIM_USE_GLES
         glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+#endif
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
         glDepthMask(GL_TRUE);
@@ -3472,6 +3712,9 @@ namespace FRCBananaSim::Renderer
 
     void Renderer::EndFrame()
     {
+#if FRCBANANASIM_USE_GLES
+        return;
+#else
         if (!impl->valid || !impl->ownsContext) return;
         const bool frameProf = Telemetry::SliceProfiler::IsFrameEnabled();
         auto& fs = Telemetry::SliceProfiler::Mutable();
@@ -3484,5 +3727,32 @@ namespace FRCBananaSim::Renderer
             Telemetry::SliceProfiler::ScopedNs swapScope(frameProf, fs.presentSwapBuffersNs);
             glfwSwapBuffers(impl->window);
         }
+#endif
+    }
+
+    void Renderer::SwapDesktopBuffersOnly()
+    {
+#if !FRCBANANASIM_USE_GLES
+        if (!impl->valid || !impl->ownsContext) return;
+        glfwSwapBuffers(impl->window);
+#endif
+    }
+
+    int Renderer::GetGlMajorVersion() const
+    {
+#if defined(__ANDROID__) || defined(FRCBANANASIM_GLES)
+        return 3;
+#else
+        return GLVersion.major;
+#endif
+    }
+
+    int Renderer::GetGlMinorVersion() const
+    {
+#if defined(__ANDROID__) || defined(FRCBANANASIM_GLES)
+        return 2;
+#else
+        return GLVersion.minor;
+#endif
     }
 } // namespace FRCBananaSim::Renderer

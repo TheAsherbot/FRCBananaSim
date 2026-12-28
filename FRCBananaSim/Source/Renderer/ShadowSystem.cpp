@@ -376,7 +376,8 @@ void ShadowSystem::RenderShadows(
             else
             {
                 glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
-                glDrawBuffer(GL_NONE);
+                GLenum noneBuf = GL_NONE;
+                glDrawBuffers(1, &noneBuf);
             }
 
             glViewport(0, 0, csmRes_, csmRes_);
@@ -446,7 +447,8 @@ void ShadowSystem::RenderShadows(
             else
             {
                 glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
-                glDrawBuffer(GL_NONE);
+                GLenum noneBuf = GL_NONE;
+                glDrawBuffers(1, &noneBuf);
             }
 
             glDisable(GL_SCISSOR_TEST);
@@ -515,7 +517,8 @@ void ShadowSystem::RenderShadows(
         };
 
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
-        glDrawBuffer(GL_NONE);
+        GLenum noneBuf = GL_NONE;
+        glDrawBuffers(1, &noneBuf);
         const GLuint progInst = shaders.GetShadowDepthProgram(true, false, true);
         const GLuint progStatic = shaders.GetShadowDepthProgram(false, false, true);
         const glm::mat4 faceProj = glm::perspective(glm::radians(90.0f), 1.0f, 0.25f, 36.0f);
@@ -550,7 +553,8 @@ void ShadowSystem::RenderShadows(
     }
 
     glDisable(GL_POLYGON_OFFSET_FILL);
-    glDrawBuffer(GL_COLOR_ATTACHMENT0);
+    GLenum colBuf = GL_COLOR_ATTACHMENT0;
+    glDrawBuffers(1, &colBuf);
     glBindFramebuffer(GL_FRAMEBUFFER, prevFbo);
     glViewport(prevViewport[0], prevViewport[1], prevViewport[2], prevViewport[3]);
 }

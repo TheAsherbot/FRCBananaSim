@@ -43,6 +43,11 @@ namespace FRCBananaSim::Core
         /// @brief Callback invoked once per frame after scene rendering completes for diagnostic/tool presentation.
         using PostRenderCallback = std::function<void()>;
 
+        /// @brief Optional external frame-pacing hook (e.g., OpenXR xrWaitFrame).
+        /// Return true if the pacer paced this frame (Engine will run Update/Render even when physics steps == 0
+        /// and skip the CPU spin-wait limiter); return false to use default Engine pacing.
+        using FramePacingCallback = std::function<bool()>;
+
         /**
          * @brief Constructs an Engine instance configured with a target physics frequency and optional maximum frame rate.
          * @param physicsHz Frequency of the fixed physics update in Hertz (default: 60 Hz).
@@ -92,6 +97,11 @@ namespace FRCBananaSim::Core
         void SetPostRenderCallback(PostRenderCallback cb);
 
         /**
+         * @brief Registers an optional external frame-pacing hook (e.g., OpenXR xrWaitFrame).
+         */
+        void SetFramePacingCallback(FramePacingCallback cb);
+
+        /**
          * @brief Starts the blocking engine loop. Runs until RequestExit() is called.
          */
         void Run();
@@ -110,5 +120,6 @@ namespace FRCBananaSim::Core
         UpdateCallback updateCallback;
         RenderCallback renderCallback;
         PostRenderCallback postRenderCallback;
+        FramePacingCallback framePacingCallback;
     };
 }

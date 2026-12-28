@@ -29,7 +29,10 @@ std::optional<fs::path> DiscoverFieldPack(const std::string& arg,const fs::path&
     if(want.empty()) want=EnvVar("BANANASIM_FIELD");
     if(want.empty()) for(auto cfg:{fs::path("banana_sim.cfg"),resourcesDir/"banana_sim.cfg"}){
         std::ifstream f(cfg); std::string line;
-        while(std::getline(f,line)) if(line.rfind("field=",0)==0) want=line.substr(6);
+        while(std::getline(f,line)){
+            while(!line.empty()&&(line.back()=='\r'||line.back()==' '||line.back()=='\t')) line.pop_back();
+            if(line.rfind("field=",0)==0) want=line.substr(6);
+        }
         if(!want.empty()) break; }
     if(!want.empty()){
         if(IsPack(want)) return fs::path(want);

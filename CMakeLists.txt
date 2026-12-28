@@ -156,6 +156,24 @@ if (MSVC)
     target_compile_definitions(apriltag PRIVATE _CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_DEPRECATE WIN32_LEAN_AND_MEAN NOMINMAX)
 endif()
 
+# Optional Khronos OpenXR SDK (Apache-2.0) for PCVR & Standalone Quest
+option(FRCBANANASIM_ENABLE_VR "Enable OpenXR VR support (PCVR + Standalone Host/Client)" ON)
+set(OPENXR_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/External/openxr")
+set(FRCBANANASIM_HAS_OPENXR_VAL 0)
+if (FRCBANANASIM_ENABLE_VR AND EXISTS "${OPENXR_ROOT}/CMakeLists.txt")
+    set(DYNAMIC_LOADER OFF CACHE BOOL "" FORCE)
+    set(BUILD_API_LAYERS OFF CACHE BOOL "" FORCE)
+    set(BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    set(BUILD_CONFORMANCE_TESTS OFF CACHE BOOL "" FORCE)
+    add_subdirectory("${OPENXR_ROOT}" "${CMAKE_CURRENT_BINARY_DIR}/openxr_sdk" EXCLUDE_FROM_ALL)
+    if (MSVC AND TARGET openxr_loader)
+        set_target_properties(openxr_loader PROPERTIES
+            MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+        )
+    endif()
+    set(FRCBANANASIM_HAS_OPENXR_VAL 1)
+endif()
+
 # Optional Microsoft ONNX Runtime C++ CPU SDK
 set(ONNXRUNTIME_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/External/onnxruntime")
 set(ONNXRUNTIME_LIB "${ONNXRUNTIME_ROOT}/lib/onnxruntime.lib")
@@ -237,6 +255,7 @@ set(SIM_RUNTIME_SOURCES
     FRCBananaSim/Source/Bridge/Sha1.cpp
     FRCBananaSim/Source/Bridge/HALSimWebSocketServer.cpp
     FRCBananaSim/Source/Bridge/SharedMemoryBridge.cpp
+    FRCBananaSim/Source/Bridge/NetworkHalBridge.cpp
     FRCBananaSim/Source/Core/SimulationWorld.cpp
     FRCBananaSim/Source/Core/ECS/Core/IComponentStorage.cpp
     FRCBananaSim/Source/Core/ECS/Core/Scene.cpp
@@ -298,6 +317,33 @@ target_link_libraries(FRCBananaRender PUBLIC
     gdi32
 )
 
+# Cross-platform OpenXR VR + Standalone Quest LAN Host/Client library
+set(VR_SOURCES
+    FRCBananaSim/Source/VR/VrStationRig.cpp
+    FRCBananaSim/Source/VR/VrSession.cpp
+    FRCBananaSim/Source/VR/VrHudSurface.cpp
+    FRCBananaSim/Source/VR/VrNetProtocol.cpp
+    FRCBananaSim/Source/VR/VrAssetCache.cpp
+    FRCBananaSim/Source/VR/VrRemoteSceneBuilder.cpp
+    FRCBananaSim/Source/VR/VrHostServer.cpp
+    FRCBananaSim/Source/VR/VrClientSession.cpp
+    FRCBananaSim/Source/VR/VrGamepadDriver.cpp
+    FRCBananaSim/Source/Renderer/UI/CoachStationPanel.cpp
+)
+add_library(FRCBananaVR STATIC ${VR_SOURCES})
+target_compile_definitions(FRCBananaVR PUBLIC FRCBANANASIM_HAS_OPENXR=${FRCBANANASIM_HAS_OPENXR_VAL})
+target_link_libraries(FRCBananaVR PUBLIC
+    FRCBananaRender
+    FRCBananaRuntime
+    FRCBananaPlant
+)
+if (WIN32)
+    target_link_libraries(FRCBananaVR PUBLIC ws2_32)
+endif()
+if (FRCBANANASIM_HAS_OPENXR_VAL)
+    target_link_libraries(FRCBananaVR PUBLIC openxr_loader)
+endif()
+
 # App-level engine sources (loop, debug draw UI, studio panels, profiler)
 set(ENGINE_SOURCES
     FRCBananaSim/Source/Core/Engine.cpp
@@ -355,6 +401,7 @@ add_executable(FRCBananaSim
 target_include_directories(FRCBananaSim PRIVATE ${ENGINE_EXTERNAL_INCLUDES} ${IMPLOT_INCLUDE_DIR})
 
 target_link_libraries(FRCBananaSim PRIVATE
+    FRCBananaVR
     FRCBananaRender
     FRCBananaRuntime
     FRCBananaNT4
@@ -410,6 +457,9 @@ add_library(halsim_bananasim SHARED
     FRCBananaSim/Source/Extension/BananaSimHALSimExtension.cpp
 )
 set_target_properties(halsim_bananasim PROPERTIES OUTPUT_NAME "halsim_bananasim")
+if (WIN32)
+    target_link_libraries(halsim_bananasim PRIVATE ws2_32)
+endif()
 
 # Target 2: Sidecar Configurator GUI Executable
 set(CONFIGURATOR_SOURCES
@@ -653,6 +703,7 @@ set(TEST_SOURCES
     Tests/Robot/MechanismIsolationTest.cpp
     Tests/Interaction/ConfigurablePieceSpawnerTest.cpp
     FRCBananaSim/Source/Tools/MechanismBench/BenchPreset.cpp
+    Tests/VR/VrCoreTests.cpp
 )
 
 add_executable(FRCBananaSim_Tests ${TEST_SOURCES})
@@ -663,6 +714,7 @@ target_include_directories(FRCBananaSim_Tests PRIVATE
 )
 
 target_link_libraries(FRCBananaSim_Tests PRIVATE
+    FRCBananaVR
     FRCBananaRender
     FRCBananaRuntime
     FRCBananaNT4
@@ -757,6 +809,7 @@ add_test(NAME Block11PixelVisionTest COMMAND FRCBananaSim_Tests --block11-pixel-
 add_test(NAME MechanismIsolationTest COMMAND FRCBananaSim_Tests --mechanism-isolation)
 add_test(NAME ConfigurablePieceSpawnerTest COMMAND FRCBananaSim_Tests --piece-spawner)
 add_test(NAME MechanismBenchSmokeTest COMMAND MechanismBench --smoke-test)
+add_test(NAME VrCoreTests COMMAND FRCBananaSim_Tests --vr)
 add_test(NAME AllTests COMMAND FRCBananaSim_Tests)
 # Tests use fixed ports/shared-memory names and repo-relative fixtures.
 # Run them from the source tree and never in parallel with each other.
