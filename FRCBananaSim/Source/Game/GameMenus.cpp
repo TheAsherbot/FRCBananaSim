@@ -154,7 +154,7 @@ namespace FRCBananaSim::Game
             ImGui::TextUnformatted("Arrow keys    rotate");
             ImGui::TextUnformatted("Shift (hold)  intake");
             ImGui::TextUnformatted("Space (hold)  auto-aim + shoot");
-            ImGui::TextUnformatted("E (hold)      lift intake");
+            ImGui::TextUnformatted("E             toggle intake up/down");
             ImGui::TextUnformatted("F             human player feeds a ball");
             ImGui::Text("C             drive frame (%s)",
                         info.fieldCentric ? "field-centric" : "robot-centric");
@@ -166,7 +166,7 @@ namespace FRCBananaSim::Game
             ImGui::TextUnformatted("F3            debug overlay");
             ImGui::Spacing();
             ImGui::TextUnformatted("Controller / Oculus Touch: sticks drive/rotate,");
-            ImGui::TextUnformatted("LT intake, RT or A shoot, B lift, X feed, Y frame,");
+            ImGui::TextUnformatted("LT intake, RT or A shoot, B fold intake, X feed, Y frame,");
             ImGui::TextUnformatted("LB/RB or Grips camera, Start/L-Menu pause, Back restart");
             ImGui::Spacing();
             if (BigButton("Back")) result.action = MenuAction::Back;
@@ -204,7 +204,7 @@ namespace FRCBananaSim::Game
                     { "Rotate Right (CW)", &cfg.keyRotateRight,      5 },
                     { "Intake (Hold)",     &cfg.keyIntake,           6 },
                     { "Aim + Shoot (Hold)",&cfg.keyShoot,            7 },
-                    { "Lift Intake (Hold)",&cfg.keyLiftIntake,       8 },
+                    { "Toggle Intake Up/Down",&cfg.keyLiftIntake,     8 },
                     { "Feed Ball (HP)",    &cfg.keyFeedBall,         9 },
                     { "Toggle Drive Frame",&cfg.keyToggleDriveFrame,10 },
                     { "Next Camera",       &cfg.keyCycleCameraNext, 11 },
@@ -264,7 +264,7 @@ namespace FRCBananaSim::Game
                     { "Intake (Hold)",         &cfg.ctrlIntake,           0 },
                     { "Aim + Shoot (Hold)",    &cfg.ctrlShoot,            1 },
                     { "Alt Shoot",             &cfg.ctrlAltShoot,         2 },
-                    { "Lift Intake (Hold)",    &cfg.ctrlLiftIntake,       3 },
+                    { "Toggle Intake Up/Down", &cfg.ctrlLiftIntake,       3 },
                     { "Feed Ball (HP)",        &cfg.ctrlFeedBall,         4 },
                     { "Toggle Drive Frame",    &cfg.ctrlToggleDriveFrame, 5 },
                     { "Next Camera",           &cfg.ctrlCycleCameraNext,  6 },

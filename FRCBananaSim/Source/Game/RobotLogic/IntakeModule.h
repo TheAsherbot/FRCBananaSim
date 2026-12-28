@@ -37,6 +37,13 @@ namespace FRCBananaSim::Game::RobotLogic
         MechanismBinding pivot;                 // may be absent (fixed intake)
         std::vector<MechanismBinding> rollers;  // intake-role rollers
 
+        void Reset()
+        {
+            m_deployedTarget = true;
+            m_prevLiftHeld = false;
+            m_status = Status{};
+        }
+
         void Apply(bool intakeHeld, bool liftHeld,
                    const Control::SimOutputs& outputs,
                    Control::SimInputs& inputs);
@@ -44,6 +51,7 @@ namespace FRCBananaSim::Game::RobotLogic
 
     private:
         Status m_status;
-        bool m_deployedTarget = true; // start deployed so Shift just works
+        bool m_deployedTarget = true; // start deployed so Shift/LT just works
+        bool m_prevLiftHeld = false;
     };
 }

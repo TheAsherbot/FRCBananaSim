@@ -804,6 +804,7 @@ namespace FRCBananaSim::Game
                 matchCtl->StopMatch();
             }
             drive.Reset();
+            intake.Reset();
             spawnerFeed.Reset();
             limelight.Reset();
             estimate = AnalyticalLimelight::Estimate{};

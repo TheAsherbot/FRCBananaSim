@@ -4,6 +4,7 @@
 #include "Game/GameInput.h"
 #include "Game/GameSettings.h"
 #include "Game/MatchFlow.h"
+#include "Game/RobotLogic/IntakeModule.h"
 #include "Renderer/Input.h"
 #include "VR/VrTypes.h"
 
@@ -224,6 +225,55 @@ namespace FRCBananaSim::Tests
                 TEST_EXPECT_TRUE(ctx, MatchFlow::IsFinished(t, 155.0));
                 TEST_EXPECT_FALSE(ctx, MatchFlow::DriverControlAllowed(t, 155.0));
             }
+        }
+
+        // 4. IntakeModule toggle: B-R / E folds up on first press and back down on second press
+        {
+            RobotLogic::IntakeModule intake;
+            intake.pivot.present = true;
+            intake.pivot.motorSlot = 10;
+            intake.pivot.gearRatio = 81.0;
+            intake.pivot.hasLimits = true;
+            intake.pivot.minJointRad = 0.0;
+            intake.pivot.maxJointRad = 2.7;
+
+            Control::SimInputs inputs{};
+            Control::SimOutputs outputs{};
+
+            // Starts deployed (minJointRad = 0.0)
+            intake.Apply(false, false, outputs, inputs);
+            TEST_EXPECT_TRUE(ctx, intake.GetStatus().deployedTarget);
+
+            // Hold press -> folds up once even across multiple ticks
+            for (int step = 0; step < 5; ++step)
+            {
+                inputs = Control::SimInputs{};
+                intake.Apply(false, true, outputs, inputs);
+                TEST_EXPECT_FALSE(ctx, intake.GetStatus().deployedTarget);
+            }
+            const double upDemand = inputs.motorCommands[10].demand;
+            TEST_EXPECT_TRUE(ctx, upDemand > 1.0);
+
+            // Release -> stays up
+            inputs = Control::SimInputs{};
+            intake.Apply(false, false, outputs, inputs);
+            TEST_EXPECT_FALSE(ctx, intake.GetStatus().deployedTarget);
+
+            // Second press -> folds back down cleanly
+            for (int step = 0; step < 3; ++step)
+            {
+                inputs = Control::SimInputs{};
+                intake.Apply(false, true, outputs, inputs);
+                TEST_EXPECT_TRUE(ctx, intake.GetStatus().deployedTarget);
+            }
+            TEST_EXPECT_TRUE(ctx, inputs.motorCommands[10].demand < 1.0);
+
+            // Fold up again, then intakeHeld auto-deploys
+            intake.Apply(false, false, outputs, inputs);
+            intake.Apply(false, true, outputs, inputs);
+            TEST_EXPECT_FALSE(ctx, intake.GetStatus().deployedTarget);
+            intake.Apply(true, false, outputs, inputs);
+            TEST_EXPECT_TRUE(ctx, intake.GetStatus().deployedTarget);
         }
     }
 }

@@ -733,6 +733,7 @@ set(TEST_SOURCES
     Tests/VR/VrCoreTests.cpp
     Tests/Game/GameControlsAndFlowTest.cpp
     FRCBananaSim/Source/Game/GameInput.cpp
+    FRCBananaSim/Source/Game/RobotLogic/IntakeModule.cpp
 )
 
 add_executable(FRCBananaSim_Tests ${TEST_SOURCES})

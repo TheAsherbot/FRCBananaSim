@@ -7,8 +7,10 @@ namespace FRCBananaSim::Game::RobotLogic
                              const Control::SimOutputs& outputs,
                              Control::SimInputs& inputs)
     {
-        if (liftHeld) m_deployedTarget = false;
-        else if (intakeHeld) m_deployedTarget = true;
+        const bool liftJustPressed = liftHeld && !m_prevLiftHeld;
+        m_prevLiftHeld = liftHeld;
+        if (liftJustPressed) m_deployedTarget = !m_deployedTarget;
+        else if (intakeHeld && !liftHeld) m_deployedTarget = true;
 
         m_status.hasPivot = pivot.present;
         m_status.hasRollers = !rollers.empty();
