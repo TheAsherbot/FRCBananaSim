@@ -15,6 +15,88 @@ namespace FRCBananaSim::Game::RobotLogic
                      a.x * b.y - a.y * b.x };
         }
         double Length(const Vec3& a) { return std::sqrt(a.x * a.x + a.y * a.y + a.z * a.z); }
+
+        bool IntegrateToPlaneWithDt(const AutoAim::Config& c,
+                                    const Vec3& pos, const Vec3& vel,
+                                    const Vec3& relVel, double planeZ,
+                                    double dt,
+                                    Vec3& outPos, Vec3& outVel,
+                                    double& outTimeS)
+        {
+            const double area = kPi * c.ballRadiusM * c.ballRadiusM;
+            const double dragK = 0.5 * c.airDensityKgM3 * c.dragCoefficientCd *
+                                 area / c.ballMassKg; // accel = -dragK*|v|*v
+            const double magnusK = 0.5 * c.airDensityKgM3 * c.liftSlopeClAlpha *
+                                   area * c.ballRadiusM / c.ballMassKg;
+            const double magnusMaxAccel = 0.45 * c.gravityMps2; // engine clamp
+            // Spin decay: engine torque -0.005*omega on a solid sphere
+            // I = 2/5 m r^2, plus Jolt angularDamping 0.30 (SpawnGamePieceBall).
+            const double inertia = 0.4 * c.ballMassKg * c.ballRadiusM * c.ballRadiusM;
+            const double spinDecayPerSec = 0.005 / inertia + 0.30;
+            const double spinFactor = std::exp(-spinDecayPerSec * dt);
+
+            // Backspin axis: horizontal, perpendicular to the robot-frame
+            // exit direction (the hood/flywheel plane), top of ball spinning
+            // back toward the shooter.
+            Vec3 relHoriz{ relVel.x, relVel.y, 0.0 };
+            const double relHorizLen = Length(relHoriz);
+            Vec3 omega{ 0.0, 0.0, 0.0 };
+            if (relHorizLen > 1e-6 && c.ballRadiusM > 1e-6)
+            {
+                const Vec3 dir = Scale(relHoriz, 1.0 / relHorizLen);
+                const Vec3 axis = Cross(dir, Vec3{ 0.0, 0.0, 1.0 }); // dir x up
+                const double spinMag = c.spinFactorEstimate * Length(relVel) /
+                                       c.ballRadiusM;
+                omega = Scale(axis, spinMag);
+            }
+
+            auto accel = [&](const Vec3& v, const Vec3& w) {
+                Vec3 a{ 0.0, 0.0, -c.gravityMps2 };
+                const double speed = Length(v);
+                a = Add(a, Scale(v, -dragK * speed));
+                Vec3 magnus = Scale(Cross(w, v), magnusK);
+                const double mLen = Length(magnus);
+                if (mLen > magnusMaxAccel && mLen > 1e-9)
+                    magnus = Scale(magnus, magnusMaxAccel / mLen);
+                return Add(a, magnus);
+            };
+
+            Vec3 p = pos, v = vel, w = omega;
+            double t = 0.0;
+            const int maxSteps = static_cast<int>(5.0 / dt) + 2;
+            bool wasAbove = p.z > planeZ;
+            for (int step = 0; step < maxSteps; ++step)
+            {
+                // RK4 on (p, v); spin decays exponentially (exact per step).
+                const Vec3 a1 = accel(v, w);
+                const Vec3 v2 = Add(v, Scale(a1, dt * 0.5));
+                const Vec3 a2 = accel(v2, w);
+                const Vec3 v3 = Add(v, Scale(a2, dt * 0.5));
+                const Vec3 a3 = accel(v3, w);
+                const Vec3 v4 = Add(v, Scale(a3, dt));
+                const Vec3 a4 = accel(v4, w);
+                const Vec3 pPrev = p, vPrev = v;
+                p = Add(p, Scale(Add(Add(v, Scale(v2, 2.0)),
+                                     Add(Scale(v3, 2.0), v4)), dt / 6.0));
+                v = Add(v, Scale(Add(Add(a1, Scale(a2, 2.0)),
+                                     Add(Scale(a3, 2.0), a4)), dt / 6.0));
+                w = Scale(w, spinFactor);
+                t += dt;
+
+                if (p.z > planeZ) wasAbove = true;
+                if (wasAbove && pPrev.z >= planeZ && p.z < planeZ && v.z < 0.0)
+                {
+                    const double f = (pPrev.z - planeZ) /
+                                     std::max(1e-9, pPrev.z - p.z);
+                    outPos = Add(pPrev, Scale(Sub(p, pPrev), f));
+                    outVel = Add(vPrev, Scale(Sub(v, vPrev), f));
+                    outTimeS = t - dt + f * dt;
+                    return true;
+                }
+                if (p.z < 0.0 && v.z < 0.0) return false; // hit the floor
+            }
+            return false;
+        }
     }
 
     bool AutoAim::IntegrateToPlane(const Vec3& pos, const Vec3& vel,
@@ -22,79 +104,8 @@ namespace FRCBananaSim::Game::RobotLogic
                                    Vec3& outPos, Vec3& outVel,
                                    double& outTimeS) const
     {
-        const Config& c = config;
-        const double area = kPi * c.ballRadiusM * c.ballRadiusM;
-        const double dragK = 0.5 * c.airDensityKgM3 * c.dragCoefficientCd *
-                             area / c.ballMassKg; // accel = -dragK*|v|*v
-        const double magnusK = 0.5 * c.airDensityKgM3 * c.liftSlopeClAlpha *
-                               area * c.ballRadiusM / c.ballMassKg;
-        const double magnusMaxAccel = 0.45 * c.gravityMps2; // engine clamp
-        // Spin decay: engine torque -0.005*omega on a solid sphere
-        // I = 2/5 m r^2, plus Jolt angularDamping 0.30 (SpawnGamePieceBall).
-        const double inertia = 0.4 * c.ballMassKg * c.ballRadiusM * c.ballRadiusM;
-        const double spinDecayPerSec = 0.005 / inertia + 0.30;
-
-        // Backspin axis: horizontal, perpendicular to the robot-frame
-        // exit direction (the hood/flywheel plane), top of ball spinning
-        // back toward the shooter.
-        Vec3 relHoriz{ relVel.x, relVel.y, 0.0 };
-        const double relHorizLen = Length(relHoriz);
-        Vec3 omega{ 0.0, 0.0, 0.0 };
-        if (relHorizLen > 1e-6 && c.ballRadiusM > 1e-6)
-        {
-            const Vec3 dir = Scale(relHoriz, 1.0 / relHorizLen);
-            const Vec3 axis = Cross(dir, Vec3{ 0.0, 0.0, 1.0 }); // dir x up
-            const double spinMag = c.spinFactorEstimate * Length(relVel) /
-                                   c.ballRadiusM;
-            omega = Scale(axis, spinMag);
-        }
-
-        auto accel = [&](const Vec3& v, const Vec3& w) {
-            Vec3 a{ 0.0, 0.0, -c.gravityMps2 };
-            const double speed = Length(v);
-            a = Add(a, Scale(v, -dragK * speed));
-            Vec3 magnus = Scale(Cross(w, v), magnusK);
-            const double mLen = Length(magnus);
-            if (mLen > magnusMaxAccel && mLen > 1e-9)
-                magnus = Scale(magnus, magnusMaxAccel / mLen);
-            return Add(a, magnus);
-        };
-
-        Vec3 p = pos, v = vel, w = omega;
-        double t = 0.0;
-        constexpr double dt = 0.002;
-        bool wasAbove = p.z > planeZ;
-        for (int step = 0; step < 2500; ++step) // 5 s max
-        {
-            // RK4 on (p, v); spin decays exponentially (exact per step).
-            const Vec3 a1 = accel(v, w);
-            const Vec3 v2 = Add(v, Scale(a1, dt * 0.5));
-            const Vec3 a2 = accel(v2, w);
-            const Vec3 v3 = Add(v, Scale(a2, dt * 0.5));
-            const Vec3 a3 = accel(v3, w);
-            const Vec3 v4 = Add(v, Scale(a3, dt));
-            const Vec3 a4 = accel(v4, w);
-            const Vec3 pPrev = p, vPrev = v;
-            p = Add(p, Scale(Add(Add(v, Scale(v2, 2.0)),
-                                 Add(Scale(v3, 2.0), v4)), dt / 6.0));
-            v = Add(v, Scale(Add(Add(a1, Scale(a2, 2.0)),
-                                 Add(Scale(a3, 2.0), a4)), dt / 6.0));
-            w = Scale(w, std::exp(-spinDecayPerSec * dt));
-            t += dt;
-
-            if (p.z > planeZ) wasAbove = true;
-            if (wasAbove && pPrev.z >= planeZ && p.z < planeZ && v.z < 0.0)
-            {
-                const double f = (pPrev.z - planeZ) /
-                                 std::max(1e-9, pPrev.z - p.z);
-                outPos = Add(pPrev, Scale(Sub(p, pPrev), f));
-                outVel = Add(vPrev, Scale(Sub(v, vPrev), f));
-                outTimeS = t - dt + f * dt;
-                return true;
-            }
-            if (p.z < 0.0 && v.z < 0.0) return false; // hit the floor
-        }
-        return false;
+        return IntegrateToPlaneWithDt(config, pos, vel, relVel, planeZ, 0.002,
+                                      outPos, outVel, outTimeS);
     }
 
     AutoAim::Solution AutoAim::Solve(const Input& in) const
@@ -139,36 +150,37 @@ namespace FRCBananaSim::Game::RobotLogic
         // assumed away.
         Vec3 aim = in.targetNwu;
         bool solved = false;
-        for (int iter = 0; iter < 4; ++iter)
+        const bool stationary = std::hypot(in.chassisVelNwu.x, in.chassisVelNwu.y) < 0.05;
+        const double maxSearchSpeed = std::min(24.0, std::max(6.0, c.maxExitSpeedMps + 1.0));
+        constexpr int kElevSteps = 6;
+        int prevBestElevIdx = -1;
+        for (int iter = 0; iter < (stationary ? 2 : 3); ++iter)
         {
             const Vec3 toAim = Sub(aim, shooter);
             const double aimDist = std::hypot(toAim.x, toAim.y);
             if (aimDist < 1e-6) break;
             const Vec3 dir{ toAim.x / aimDist, toAim.y / aimDist, 0.0 };
 
-            // Scan robot-frame (hood) elevations; for each, solve exit
-            // speed (bisection) and azimuth (lateral-miss iteration) so
-            // the ground-frame trajectory descends through the aim
-            // point. Scanning robot-frame elevation is essential for
-            // shoot-on-the-move: driving toward the hub, the hood must
-            // make a steeper elevation than the ground trajectory.
             struct Candidate
             {
                 bool ok = false;
+                int elevIdx = -1;
                 double speed = 0.0, elev = 0.0, entryDeg = 0.0, flightS = 0.0;
                 Vec3 groundVel, relVel;
                 double hoodJoint = 0.0, azimuthRel = 0.0;
             };
             Candidate best, fallback;
-            constexpr int kElevSteps = 12;
-            for (int i = 0; i <= kElevSteps; ++i)
+            const int iStart = (iter > 0 && prevBestElevIdx >= 0) ? std::max(0, prevBestElevIdx - 1) : 0;
+            const int iEnd = (iter > 0 && prevBestElevIdx >= 0) ? std::min(kElevSteps, prevBestElevIdx + 1) : kElevSteps;
+            const int maxLatIter = stationary ? 1 : 3;
+            for (int i = iStart; i <= iEnd; ++i)
             {
                 const double elev = elevMin + (elevMax - elevMin) *
                     static_cast<double>(i) / kElevSteps;
                 double phi = std::atan2(dir.y, dir.x); // exit azimuth guess
                 Candidate cand;
                 bool candOk = false;
-                for (int latIter = 0; latIter < 4; ++latIter)
+                for (int latIter = 0; latIter < maxLatIter; ++latIter)
                 {
                     auto relVelAt = [&](double speed) {
                         return Vec3{
@@ -180,8 +192,8 @@ namespace FRCBananaSim::Game::RobotLogic
                                       Vec3& crossVel, double& flightS) {
                         const Vec3 rv = relVelAt(speed);
                         const Vec3 gv = Add(rv, in.chassisVelNwu);
-                        return IntegrateToPlane(shooter, gv, rv, aim.z,
-                                                crossPos, crossVel, flightS);
+                        return IntegrateToPlaneWithDt(c, shooter, gv, rv, aim.z,
+                                                      0.008, crossPos, crossVel, flightS);
                     };
                     // Miss along the ground-velocity horizontal direction.
                     auto missAlong = [&](double speed, double& miss) {
@@ -196,11 +208,11 @@ namespace FRCBananaSim::Game::RobotLogic
                                 (crossPos.y - aim.y) * gv.y) / gh;
                         return true;
                     };
-                    double lo = 1.0, hi = 24.0, missHi = 0.0;
+                    double lo = 1.0, hi = maxSearchSpeed, missHi = 0.0;
                     if (!missAlong(hi, missHi) || missHi < 0.0)
                     { candOk = false; break; } // cannot reach
                     double speed = hi;
-                    for (int b = 0; b < 28; ++b)
+                    for (int b = 0; b < 15; ++b)
                     {
                         speed = 0.5 * (lo + hi);
                         double miss = 0.0;
@@ -212,6 +224,7 @@ namespace FRCBananaSim::Game::RobotLogic
                     if (!shotAt(speed, crossPos, crossVel, flightS))
                     { candOk = false; break; }
                     cand.ok = true;
+                    cand.elevIdx = i;
                     cand.speed = speed;
                     cand.elev = elev;
                     cand.flightS = flightS;
@@ -226,7 +239,7 @@ namespace FRCBananaSim::Game::RobotLogic
                     // Lateral miss: rotate exit azimuth to cancel it.
                     const double latMiss = -(crossPos.x - aim.x) * dir.y +
                                             (crossPos.y - aim.y) * dir.x;
-                    if (std::abs(latMiss) < 0.001) break;
+                    if (std::abs(latMiss) < 0.002) break;
                     phi -= std::atan2(latMiss, aimDist);
                 }
                 if (!candOk || cand.speed > c.maxExitSpeedMps) continue;
@@ -242,6 +255,7 @@ namespace FRCBananaSim::Game::RobotLogic
                 sol.reason = "no hood/flywheel solution at this range/speed";
                 return sol;
             }
+            prevBestElevIdx = chosen.elevIdx;
 
             sol.turretAzimuthRad = chosen.azimuthRel;
             sol.hoodJointRad = Clamp(chosen.hoodJoint,
@@ -251,7 +265,7 @@ namespace FRCBananaSim::Game::RobotLogic
             sol.entryAngleDeg = chosen.entryDeg;
             solved = true;
 
-            // Verify the full 3D shot against the real hub and correct
+            // Verify the full 3D shot against the real hub at high precision and correct
             // the virtual aim point by the lateral miss.
             Vec3 crossPos, crossVel; double flightS = 0.0;
             if (!IntegrateToPlane(shooter, chosen.groundVel, chosen.relVel,
@@ -259,7 +273,7 @@ namespace FRCBananaSim::Game::RobotLogic
                 break;
             const double missX = crossPos.x - in.targetNwu.x;
             const double missY = crossPos.y - in.targetNwu.y;
-            if (std::hypot(missX, missY) < 0.001) break; // <1 mm: done
+            if (std::hypot(missX, missY) < 0.002) break; // <2 mm: done
             aim.x -= missX;
             aim.y -= missY;
         }

@@ -4,6 +4,7 @@
 #include "Game/GameInput.h"
 #include "Game/GameSettings.h"
 #include "Game/MatchFlow.h"
+#include "Game/RobotLogic/AutoAim.h"
 #include "Game/RobotLogic/IntakeModule.h"
 #include "Renderer/Input.h"
 #include "VR/VrTypes.h"
@@ -274,6 +275,51 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_FALSE(ctx, intake.GetStatus().deployedTarget);
             intake.Apply(true, false, outputs, inputs);
             TEST_EXPECT_TRUE(ctx, intake.GetStatus().deployedTarget);
+        }
+
+        // 5. AutoAim accuracy (< 2cm 3D miss across stationary and 4m/s SOTM shots)
+        {
+            RobotLogic::AutoAim aim;
+            const RobotLogic::Vec3 hub{ 4.62, 4.10, 1.83 };
+            struct ShotCase { RobotLogic::Vec3 pos; double yawDeg; RobotLogic::Vec3 vel; };
+            const ShotCase shotCases[] = {
+                { { 2.62, 4.10, 0.0 }, 0.0, { 0.0, 0.0, 0.0 } },
+                { { 1.12, 4.10, 0.0 }, 0.0, { 0.0, 0.0, 0.0 } },
+                { { -1.88, 4.10, 0.0 }, 0.0, { 0.0, 0.0, 0.0 } },
+                { { 1.12, 4.10, 0.0 }, 0.0, { 2.0, 0.0, 0.0 } },
+                { { 1.12, 4.10, 0.0 }, 0.0, { 0.0, 2.0, 0.0 } },
+                { { 1.12, 2.10, 0.0 }, 20.0, { 2.12, 2.12, 0.0 } },
+                { { 0.12, 4.10, 0.0 }, 0.0, { 4.0, 0.0, 0.0 } },
+            };
+            for (const auto& sc : shotCases)
+            {
+                RobotLogic::AutoAim::Input in;
+                in.robotPosNwu = sc.pos;
+                in.robotYawRad = sc.yawDeg * RobotLogic::kPi / 180.0;
+                in.chassisVelNwu = sc.vel;
+                in.targetNwu = hub;
+                in.hasBotpose = true;
+                const auto sol = aim.Solve(in);
+                TEST_EXPECT_TRUE(ctx, sol.valid);
+                const double az = in.robotYawRad + sol.turretAzimuthRad;
+                const double elev = aim.config.baseElevationRadEstimate +
+                    aim.config.hoodSignEstimate * sol.hoodJointRad;
+                const RobotLogic::Vec3 rv{
+                    sol.exitSpeedMps * std::cos(elev) * std::cos(az),
+                    sol.exitSpeedMps * std::cos(elev) * std::sin(az),
+                    sol.exitSpeedMps * std::sin(elev) };
+                const RobotLogic::Vec3 gv{
+                    rv.x + sc.vel.x, rv.y + sc.vel.y, rv.z + sc.vel.z };
+                const RobotLogic::Vec3 shooter{
+                    sc.pos.x + aim.config.shooterOffsetRobotM_Estimate.x,
+                    sc.pos.y + aim.config.shooterOffsetRobotM_Estimate.y,
+                    sc.pos.z + aim.config.shooterOffsetRobotM_Estimate.z };
+                RobotLogic::Vec3 crossPos{}, crossVel{};
+                double flightS = 0.0;
+                TEST_EXPECT_TRUE(ctx, aim.IntegrateToPlane(shooter, gv, rv, hub.z, crossPos, crossVel, flightS));
+                const double miss = std::hypot(crossPos.x - hub.x, crossPos.y - hub.y);
+                TEST_EXPECT_TRUE(ctx, miss < 0.02);
+            }
         }
     }
 }

@@ -31,6 +31,7 @@
 #include "Robot/LinkFrame.h"
 #include "Robot/Mechanisms/Components/ArmComponent.h"
 #include "Robot/Mechanisms/Components/FlywheelComponent.h"
+#include "Telemetry/SliceProfileStats.h"
 #include "Telemetry/TelemeteryViewer/TelemetryManager.h"
 #include "Utils/DebugDraw.h"
 #include "Utils/Log.h"
@@ -221,6 +222,10 @@ namespace FRCBananaSim::Game
             ExeDirectory(argc > 0 ? argv[0] : nullptr);
         bool cliStartVr = false;
         bool cliVrSeated = false;
+        bool cliProfileFrames = false;
+        int cliBenchFrames = 0;
+        int cliQualityOverride = -1;
+        bool cliBenchDrive = false;
         std::vector<std::string> argStrings;
         std::vector<char*> argPtrs;
         {
@@ -239,6 +244,18 @@ namespace FRCBananaSim::Game
                 std::string arg = argv[i] ? argv[i] : "";
                 if (arg == "--vr") { cliStartVr = true; continue; }
                 if (arg == "--vr-seated") { cliVrSeated = true; continue; }
+                if (arg == "--profile-frames") { cliProfileFrames = true; continue; }
+                if (arg == "--bench-drive") { cliBenchDrive = true; continue; }
+                if (arg == "--quality" && i + 1 < argc)
+                {
+                    cliQualityOverride = std::clamp(std::atoi(argv[++i]), 0, 3);
+                    continue;
+                }
+                if (arg == "--bench-frames" && i + 1 < argc)
+                {
+                    cliBenchFrames = std::max(1, std::atoi(argv[++i]));
+                    continue;
+                }
                 bool consumedValue = false;
                 for (const char* flag :
                      { "--robot", "--manifest", "--sidecar",
@@ -353,6 +370,7 @@ namespace FRCBananaSim::Game
             renderer.BeginFrame();
             DrawLoadingScreen(stage);
             renderer.EndFrame();
+            if (cliProfileFrames) glFinish();
         };
         presentLoading("Loading robot...");
 
@@ -753,6 +771,8 @@ namespace FRCBananaSim::Game
         // overridden -- the rest of the render profile still comes
         // from Resources/Config/render_profiles.json, which the game
         // never writes.
+        const int savedQualityIndex = settings.qualityIndex;
+        if (cliQualityOverride >= 0) settings.qualityIndex = cliQualityOverride;
         int qualityIndex = settings.qualityIndex;
         auto applyQuality = [&](int index)
         {
@@ -771,6 +791,11 @@ namespace FRCBananaSim::Game
             saveSettings();
         };
         applyQuality(qualityIndex);
+        if (cliQualityOverride >= 0)
+        {
+            settings.qualityIndex = savedQualityIndex;
+            saveSettings();
+        }
         drive.fieldCentric = settings.fieldCentric;
         cameras.Select(static_cast<GameCameraMode>(settings.cameraIndex));
         cameras.Snap(robotEnginePos());
@@ -780,6 +805,9 @@ namespace FRCBananaSim::Game
         // plant step).
         double simTimeS = 0.0;
         double nextSolveS = 0.0;
+        double profAutoAimMs = 0.0;
+        double profWorldStepMs = 0.0;
+        uint64_t profAutoAimCalls = 0;
         AnalyticalLimelight::Estimate estimate;
         RobotLogic::AutoAim::Solution solution;
         double holdTurretAzimuthRad = 0.0;
@@ -855,6 +883,12 @@ namespace FRCBananaSim::Game
                 (!inPostGrace && MatchFlow::DriverControlAllowed(
                     fieldManifest.matchTiming, matchElapsedS));
             GameActions effective = actions;
+            if (cliBenchDrive)
+            {
+                effective.driveForward = 1.0;
+                effective.intake = true;
+                effective.shoot = true;
+            }
             if (!driverAllowed)
             {
                 // 5s AutoGrace and 3s post-match settle: kill robot controls.
@@ -912,7 +946,15 @@ namespace FRCBananaSim::Game
                 aimIn.chassisVelNwu = chassisVelNwu;
                 aimIn.targetNwu = hubTarget;
                 aimIn.hasBotpose = estimate.valid && hasHub;
+                const auto aaStart = cliProfileFrames ? std::chrono::steady_clock::now()
+                                                      : std::chrono::steady_clock::time_point{};
                 solution = autoAim.Solve(aimIn);
+                if (cliProfileFrames)
+                {
+                    profAutoAimMs += std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - aaStart).count();
+                    ++profAutoAimCalls;
+                }
                 if (solution.valid)
                     holdTurretAzimuthRad = solution.turretAzimuthRad;
             }
@@ -955,7 +997,14 @@ namespace FRCBananaSim::Game
             }
 
             world.SetSlotDirectInputs(0, inputs);
+            const auto wsStart = cliProfileFrames ? std::chrono::steady_clock::now()
+                                                  : std::chrono::steady_clock::time_point{};
             world.Step(dt);
+            if (cliProfileFrames)
+            {
+                profWorldStepMs += std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - wsStart).count();
+            }
         });
         engine.SetUpdateCallback([&](double dt)
         {
@@ -1241,10 +1290,22 @@ namespace FRCBananaSim::Game
 
             drawGameUi(desktopMenu);
 
+            const auto& hist = Telemetry::TelemetryManager::Get().GetFrameHistory();
             if (showDebug)
             {
                 char buf[512];
                 std::vector<std::string> lines;
+                if (!hist.empty())
+                {
+                    const auto& fh = hist.back();
+                    const auto& gs = renderer.GetGpuFrameStats();
+                    const double fps = fh.totalFrameMs > 1e-3 ? (1000.0 / fh.totalFrameMs) : 0.0;
+                    std::snprintf(buf, sizeof(buf),
+                        "Perf: %.1f FPS | frame=%.1f ms (phys=%.1f upd=%.1f rnd=%.1f pres=%.1f) | dc=%u tris=%llu",
+                        fps, fh.totalFrameMs, fh.physicsMs, fh.updateMs, fh.renderMs, fh.presentMs,
+                        gs.drawCalls, static_cast<unsigned long long>(gs.trianglesSubmitted));
+                    lines.emplace_back(buf);
+                }
                 lines.push_back("Field: " + fieldStatus);
                 if (feedSpawnerIndex >= 0)
                 {
@@ -1326,6 +1387,7 @@ namespace FRCBananaSim::Game
                 DrawDebugOverlay(lines);
             }
             renderer.EndFrame();
+            if (cliProfileFrames) glFinish();
 
             // Render OpenXR Stereo Eye Views + VR HUD/Menus Quad when VR headset is active
             if (vrSession.IsActive())
@@ -1417,6 +1479,22 @@ namespace FRCBananaSim::Game
                 saveSettings();
             }
 
+            const bool benchPlaying = (cliBenchFrames > 0);
+            if (benchPlaying)
+            {
+                if (state == State::Menu)
+                {
+                    resetMatch();
+                    if (auto* mCtl = world.GetMatchController())
+                    {
+                        mCtl->SetPostMatchSettleDuration(3.0);
+                        mCtl->StartMatch();
+                    }
+                    state = State::Playing;
+                }
+                if (--cliBenchFrames == 0) quit = true;
+            }
+
             const MenuResult activeMenu = (vrMenu.action != MenuAction::None) ? vrMenu : desktopMenu;
             switch (activeMenu.action)
             {
@@ -1451,7 +1529,28 @@ namespace FRCBananaSim::Game
             }
         });
         presentLoading("Ready");
+        if (cliProfileFrames)
+        {
+            Telemetry::SliceProfiler::Reset();
+            Telemetry::SliceProfiler::SetFrameEnabled(true);
+            Telemetry::SliceProfiler::SetEnabled(true);
+        }
+        const auto wallStart = std::chrono::steady_clock::now();
         engine.Run();
+        const double wallSec = std::chrono::duration<double>(
+            std::chrono::steady_clock::now() - wallStart).count();
+        if (cliProfileFrames)
+        {
+            std::printf("[GameFixedProf] autoAimCalls=%llu autoAimMs=%.2f (avg=%.3f ms) worldStepMs=%.2f\n",
+                static_cast<unsigned long long>(profAutoAimCalls),
+                profAutoAimMs,
+                profAutoAimCalls > 0 ? (profAutoAimMs / static_cast<double>(profAutoAimCalls)) : 0.0,
+                profWorldStepMs);
+            Telemetry::SliceProfiler::PrintFrameReport(std::cout);
+            Telemetry::SliceProfiler::PrintSliceReport(std::cout, simTimeS, wallSec);
+            Telemetry::SliceProfiler::SetFrameEnabled(false);
+            Telemetry::SliceProfiler::SetEnabled(false);
+        }
         vrHudSurface.Shutdown();
         vrSession.Shutdown();
         Telemetry::TelemetryManager::Get().Shutdown();
