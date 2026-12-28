@@ -2431,6 +2431,15 @@ namespace FRCBananaSim::Tools::Configurator
             }
 
             DrawWireframeCylinder(drawList, centerRobot, radius, halfLength, localAxisRob, worldRot, viewProj, viewOrigin, viewSize, cylColor, 16, (isSelected || isHovered) ? 3.0f : 1.5f);
+
+            if (r.maxDiameterExpansionM > 1e-5)
+            {
+                const float expandedRadius = radius + 0.5f * static_cast<float>(r.maxDiameterExpansionM);
+                const ImU32 expCol = (isSelected || isHovered)
+                    ? IM_COL32(255, 195, 60, 210)
+                    : IM_COL32(255, 195, 60, 85);
+                DrawWireframeCylinder(drawList, centerRobot, expandedRadius, halfLength, localAxisRob, worldRot, viewProj, viewOrigin, viewSize, expCol, 16, 1.25f);
+            }
         }
 
         // 8. Draw Orientation Triad Gizmo (Bottom-Left)

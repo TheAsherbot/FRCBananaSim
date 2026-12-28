@@ -2344,6 +2344,25 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
                     break;
                 }
             }
+            if (subsystem.rfind("rollers.", 0) == 0 && m_hasRobot)
+            {
+                const std::string rollerName = subsystem.substr(8);
+                const auto resolvedRollers = Robot::Schema::ResolveDeclaredRollers(m_sidecar);
+                for (const auto& r : resolvedRollers.rollers)
+                {
+                    if (r.name != rollerName) continue;
+                    if (key.find(".complianceK") != std::string::npos && r.complianceK > 0.0) return r.complianceK;
+                    if (key.find(".speedRatio") != std::string::npos && r.speedRatio > 0.0) return r.speedRatio;
+                    if (key.find(".maxDiameterExpansionM") != std::string::npos) return r.maxDiameterExpansionM;
+                    if (key.find(".expansionRefRadPerSec") != std::string::npos)
+                    {
+                        const double rpm = (r.expansionRefRpm > 1.0) ? r.expansionRefRpm : 1500.0;
+                        return rpm * (2.0 * 3.14159265358979323846 / 60.0);
+                    }
+                    if (key.find(".coreRadiusM") != std::string::npos) return r.coreRadiusM;
+                    break;
+                }
+            }
             if (subsystem.rfind("cameras.", 0) == 0 && m_hasRobot)
             {
                 const std::string camName = subsystem.substr(8);

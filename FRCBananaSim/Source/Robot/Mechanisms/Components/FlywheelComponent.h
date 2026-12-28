@@ -41,8 +41,12 @@ namespace FRCBananaSim::Robot::Mechanisms::Components
         // Geometry & Spin Axis
         glm::vec3 spinAxis = { 0.0f, 0.0f, 1.0f };          ///< Direction of flywheel rotation in parent link body frame.
         glm::vec3 visualLocalOffset = { 0.0f, 0.06f, 0.06f }; ///< Local mounting offset of visualEntity relative to parentEntity.
+        glm::vec3 visualBaseScale = { 1.0f, 1.0f, 1.0f };   ///< Captured unexpanded scale of visualEntity for radial expansion scaling.
+        bool hasVisualBaseScale = false;                    ///< True once visualBaseScale has been latched from visualEntity.
         double rollerRadiusM = 0.0508;                        ///< Outer roller radius for surface speed & compression torque (default 2 in = 0.0508 m).
         double rollerLengthM = 0.3000;                        ///< Axial cylinder length (m).
+        double maxDiameterExpansionM = 0.0;                   ///< Max centrifugal diameter growth (m) for visual radial scaling.
+        double expansionRefRpm = 1500.0;                      ///< Reference speed (RPM) for visual radial scaling.
         double rollerComplianceK = 0.0;                       ///< Wheel surface compliance (N/m^1.5). 0 = rigid wheel.
         double rollerRestitutionE = 0.30;                     ///< Surface restitution.
         double rollerFrictionMu = 0.70;                       ///< Surface Coulomb friction coefficient.

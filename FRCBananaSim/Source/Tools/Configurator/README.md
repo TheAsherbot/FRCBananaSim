@@ -436,6 +436,7 @@ Configure arms, elevators, flywheels, intakes, wrists, turrets, and differential
   - Coulomb Friction ($N\cdot m$) and Viscous Damping ($N\cdot m \cdot s / rad$).
 - **Role-Specific Parameters**:
   - Flywheel: Rotor moment of inertia ($kg\cdot m^2$), shooter wheel mount offset ($X=\text{Right}, Y=\text{Up}, Z=\text{Front}$ in meters), and spin axis vector ($+X=\text{Right}, +Y=\text{Up}, +Z=\text{Front}$).
+  - Driven Rollers & Shafts (Flywheel & Intake): Per-shaft radius/length, surface material, **Compliance Stiffness** ($N/m^{1.5}$), **Solid Core Radius** ($m$, `0` = auto 45% impenetrable inner hub), and **High-RPM Centrifugal Wheel Expansion** (**Max Diameter Expansion** in $m$ and **Expansion Ref Speed** in $\text{RPM}$, with an outer expansion preview ring rendered in the 3D viewport). When an `intake` mechanism has `coulombFriction = 0` and `viscousDamping = 0`, the runtime seeds a baseline passive bearing/belt drag floor in Coast mode rather than allowing frictionless freewheeling.
   - Elevator: Drum radius ($m$), carriage mass ($kg$), constant spring assist force ($N$).
 
 ### Parametric FRC Bumpers Panel

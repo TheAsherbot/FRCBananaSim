@@ -788,17 +788,35 @@ namespace FRCBananaSim::Tools::MechanismBench
             // about the cylinder's local frame and tumbles the visual
             // whenever the roller axis is not local +Y.
             double angle = 0.0;
+            double omega = 0.0;
             if (const auto* fw = scene_->GetComponent<Robot::Mechanisms::Components::FlywheelComponent>(rv.driverEntity))
+            {
                 angle = fw->angularPositionRad;
+                omega = fw->angularVelocityRadPerSec;
+            }
             else if (const auto* arm = scene_->GetComponent<Robot::Mechanisms::Components::ArmComponent>(rv.driverEntity))
+            {
                 angle = arm->currentAngleRad;
+                omega = arm->currentVelocityRadPerSec;
+            }
             else
                 continue;
 
             if (auto* tc = scene_->GetComponent<Core::ECS::Components::TransformComponent>(rv.visualEntity))
             {
-                const float spin = static_cast<float>(angle * rv.speedRatio * (rv.inverted ? -1.0 : 1.0));
+                const double dirScale = rv.speedRatio * (rv.inverted ? -1.0 : 1.0);
+                const float spin = static_cast<float>(angle * dirScale);
                 tc->rotation = glm::angleAxis(spin, rv.spinAxisLocal) * rv.baseLocalRot;
+                if (rv.maxDiameterExpansionM > 1e-6 && rv.baseRadiusM > 1e-6)
+                {
+                    const double effR = Robot::Mechanisms::Components::RollerComponent::ComputeEffectiveRadiusM(
+                        rv.baseRadiusM, rv.maxDiameterExpansionM, rv.expansionRefRpm, omega * dirScale);
+                    const float radialScale = static_cast<float>(effR / rv.baseRadiusM);
+                    tc->scale = glm::vec3(
+                        rv.baseLocalScale.x * radialScale,
+                        rv.baseLocalScale.y,
+                        rv.baseLocalScale.z * radialScale);
+                }
             }
         }
     }

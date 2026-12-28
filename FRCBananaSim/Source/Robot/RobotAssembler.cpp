@@ -247,6 +247,12 @@ namespace FRCBananaSim::Robot
                     problem = "roller '" + r.name + "' needs complianceK > 0 (or rigid=true)";
                 else if (r.speedRatio <= 0.0)
                     problem = "roller '" + r.name + "' needs speedRatio > 0";
+                else if (r.maxDiameterExpansionM < 0.0 || r.maxDiameterExpansionM > 0.15)
+                    problem = "roller '" + r.name + "' needs maxDiameterExpansion_m in [0, 0.15]";
+                else if (r.expansionRefRpm < 0.0)
+                    problem = "roller '" + r.name + "' needs expansionRefRpm >= 0";
+                else if (r.coreRadiusM < 0.0 || (r.coreRadiusM > 0.0 && r.coreRadiusM >= r.radiusM - 0.001))
+                    problem = "roller '" + r.name + "' needs coreRadius_m in [0, radius_m)";
                 if (!problem.empty())
                 {
                     result.isSuccess = false;
@@ -1396,9 +1402,12 @@ namespace FRCBananaSim::Robot
                 fw.motorCount = static_cast<uint32_t>(mech.controllers.empty() ? 1 : mech.controllers.size());
                 fw.flywheelInertiaKgm2 = mech.flywheelInertiaKgm2;
                 fw.rollerRadiusM = mech.rollerRadiusM; // surface-speed; contact uses explicit/declared rollers
+                fw.maxDiameterExpansionM = mech.maxDiameterExpansionM;
+                fw.expansionRefRpm = (mech.expansionRefRpm > 1.0) ? mech.expansionRefRpm : 1500.0;
                 fw.efficiency = mech.efficiency;
                 fw.coulombFrictionNm = mech.coulombFriction;
                 fw.viscousDampingNms = mech.viscousDamping;
+                bool calSetDrag = false;
                 if (calibration && !calibration->IsEmpty())
                 {
                     const std::string subKey = "mechanisms." + mech.name;
@@ -1406,13 +1415,27 @@ namespace FRCBananaSim::Robot
                     if (calibration->TryGetValidSI(subKey, subKey + ".momentOfInertiaKgM2", effSourceHashes, calVal))
                         fw.flywheelInertiaKgm2 = calVal;
                     if (calibration->TryGetValidSI(subKey, subKey + ".coulombFrictionTorqueNm", effSourceHashes, calVal))
+                    {
                         fw.coulombFrictionNm = calVal;
+                        calSetDrag = true;
+                    }
                     if (calibration->TryGetValidSI(subKey, subKey + ".viscousDampingNmsPerRad", effSourceHashes, calVal))
+                    {
                         fw.viscousDampingNms = calVal;
+                        calSetDrag = true;
+                    }
                     if (calibration->TryGetValidSI(subKey, subKey + ".efficiency", effSourceHashes, calVal))
                         fw.efficiency = calVal;
                     if (calibration->TryGetValidSI(subKey, subKey + ".rollerInertiaKgM2", effSourceHashes, calVal))
                         fw.flywheelInertiaKgm2 += calVal;
+                }
+                if (mech.role == "intake" && !calSetDrag &&
+                    fw.coulombFrictionNm <= 1e-7 && fw.viscousDampingNms <= 1e-7)
+                {
+                    // Uncalibrated intake/funnel rollers default to realistic bearing/belt/gearbox drag
+                    // instead of zero-friction freewheeling when Coast mode is commanded.
+                    fw.coulombFrictionNm = std::clamp(0.04 * std::abs(fw.gearRatio), 0.04, 0.35);
+                    fw.viscousDampingNms = std::clamp(0.0004 * std::abs(fw.gearRatio), 0.0004, 0.004);
                 }
                 fw.statorCurrentLimitA = mech.statorCurrentLimitA;
                 fw.supplyCurrentLimitA = mech.supplyCurrentLimitA;
@@ -2066,6 +2089,10 @@ namespace FRCBananaSim::Robot
 
             roller.radiusM = rConfig.radiusM;
             roller.lengthM = rConfig.lengthM;
+            roller.maxDiameterExpansionM = rConfig.maxDiameterExpansionM;
+            roller.expansionRefRpm = (rConfig.expansionRefRpm > 1.0) ? rConfig.expansionRefRpm : 1500.0;
+            roller.coreRadiusM = rConfig.coreRadiusM;
+            roller.effectiveRadiusM = roller.radiusM;
             roller.surfaceMaterial = rConfig.surface;
             roller.rigid = rConfig.rigid;
             roller.complianceK = rConfig.rigid ? 0.0 : rConfig.complianceK;
@@ -2099,6 +2126,28 @@ namespace FRCBananaSim::Robot
                     roller.restitutionE = calVal;
                 if (calibration->TryGetValidSI(subKey, subKey + ".speedRatio", effSourceHashes, calVal))
                     roller.speedRatio = calVal;
+                if (calibration->TryGetValidSI(subKey, subKey + ".maxDiameterExpansionM", effSourceHashes, calVal))
+                    roller.maxDiameterExpansionM = calVal;
+                if (calibration->TryGetValidSI(subKey, subKey + ".expansionRefRadPerSec", effSourceHashes, calVal))
+                    roller.expansionRefRpm = calVal * (60.0 / (2.0 * 3.14159265358979323846));
+                if (calibration->TryGetValidSI(subKey, subKey + ".coreRadiusM", effSourceHashes, calVal))
+                    roller.coreRadiusM = calVal;
+            }
+
+            if (roller.driverEntity != Core::ECS::Core::invalidEntity)
+            {
+                if (auto* fw = scene.GetComponent<Mechanisms::Components::FlywheelComponent>(roller.driverEntity))
+                {
+                    if (fw->rollerRadiusM <= 1e-4)
+                    {
+                        fw->rollerRadiusM = roller.radiusM;
+                    }
+                    if (fw->maxDiameterExpansionM <= 1e-6 && roller.maxDiameterExpansionM > 1e-6)
+                    {
+                        fw->maxDiameterExpansionM = roller.maxDiameterExpansionM;
+                        fw->expansionRefRpm = roller.expansionRefRpm;
+                    }
+                }
             }
 
             scene.AddComponent(rollerEntity, roller);

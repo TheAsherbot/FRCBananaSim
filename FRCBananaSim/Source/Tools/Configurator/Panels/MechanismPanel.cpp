@@ -5,6 +5,7 @@
 
 #include "Tools/Configurator/Panels/MechanismPanel.h"
 #include "Tools/Configurator/ConfiguratorState.h"
+#include "Robot/Mechanisms/Components/RollerComponent.h"
 #include "Robot/Schema/RobotSchemaLoader.h"
 
 #include <imgui/imgui.h>
@@ -199,10 +200,34 @@ namespace FRCBananaSim::Tools::Configurator
             const bool declaredPartial = !declaredComplete &&
                 (mech.rollerRadiusM > 0.001 || mech.rollerLengthM > 0.001);
             if (declaredComplete)
+            {
                 ImGui::TextColored(ImVec4(0.4f, 1.0f, 0.4f, 1.0f),
                     "Declared roller geometry on %s materializes as explicit roller %s_DeclaredRoller. "
                     "Add a top-level roller to customize surface/compliance.",
                     mech.name.c_str(), mech.name.c_str());
+
+                float mechExpDiam = static_cast<float>(mech.maxDiameterExpansionM);
+                if (SliderWithDirectInput("Max Diameter Expansion (m)##MechExpDiam", &mechExpDiam, 0.0f, 0.050f, "%.4f m"))
+                {
+                    mech.maxDiameterExpansionM = static_cast<double>(std::max(0.0f, mechExpDiam));
+                    if (mech.maxDiameterExpansionM > 1e-6 && mech.expansionRefRpm <= 1.0)
+                    {
+                        mech.expansionRefRpm = 1500.0;
+                    }
+                    state.sidecarVersion++;
+                }
+                if (mech.maxDiameterExpansionM > 1e-6)
+                {
+                    double expIn = mech.maxDiameterExpansionM / 0.0254;
+                    ImGui::TextDisabled("  High-RPM Diameter Growth: +%.3f in (+%.1f mm)", expIn, expIn * 25.4);
+                    float mechRefRpm = static_cast<float>(mech.expansionRefRpm > 1.0 ? mech.expansionRefRpm : 1500.0);
+                    if (SliderWithDirectInput("Expansion Ref Speed (RPM)##MechExpRpm", &mechRefRpm, 100.0f, 15000.0f, "%.0f RPM"))
+                    {
+                        mech.expansionRefRpm = static_cast<double>(std::max(100.0f, mechRefRpm));
+                        state.sidecarVersion++;
+                    }
+                }
+            }
             else if (declaredPartial)
                 ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.2f, 1.0f),
                     "Partial declared roller geometry on %s (rollerRadius_m and rollerLength_m "
@@ -229,6 +254,8 @@ namespace FRCBananaSim::Tools::Configurator
                 // runtime fallback.
                 s1.radiusM = mech.rollerRadiusM > 0.001 ? mech.rollerRadiusM : 0.0508;
                 s1.lengthM = mech.rollerLengthM > 0.001 ? mech.rollerLengthM : 0.3000;
+                s1.maxDiameterExpansionM = mech.maxDiameterExpansionM;
+                s1.expansionRefRpm = mech.expansionRefRpm;
                 s1.speedRatio = 1.0;
                 s1.inverted = false;
                 s1.surface = (mech.role == "flywheel") ? "neoprene_black" : "silicone_green";
@@ -423,7 +450,63 @@ namespace FRCBananaSim::Tools::Configurator
 
                     if (ImGui::Checkbox("Rigid Roller (Infinite Surface Stiffness)##ShaftRigid", &r.rigid))
                     {
+                        if (!r.rigid && r.complianceK <= 0.0)
+                        {
+                            r.complianceK = 25000.0;
+                        }
                         state.sidecarVersion++;
+                    }
+
+                    if (!r.rigid)
+                    {
+                        float compK = static_cast<float>(r.complianceK > 0.0 ? r.complianceK : 25000.0);
+                        if (SliderWithDirectInput("Compliance Stiffness (N/m^1.5)##ShaftCompK", &compK, 1000.0f, 250000.0f, "%.0f"))
+                        {
+                            r.complianceK = static_cast<double>(std::max(500.0f, compK));
+                            state.sidecarVersion++;
+                        }
+                        if (ImGui::IsItemHovered())
+                        {
+                            ImGui::SetTooltip("Higher k gives firmer pinch/retention force for a given interference (default 25000, stiffer ~45000-80000).");
+                        }
+
+                        float coreR = static_cast<float>(r.coreRadiusM);
+                        const float maxCoreR = static_cast<float>(std::max(0.004, r.radiusM - 0.002));
+                        if (SliderWithDirectInput("Solid Core Radius (m, 0=Auto)##ShaftCoreR", &coreR, 0.0f, maxCoreR, "%.4f m"))
+                        {
+                            r.coreRadiusM = static_cast<double>(std::clamp(coreR, 0.0f, maxCoreR));
+                            state.sidecarVersion++;
+                        }
+                        double effCore = Robot::Mechanisms::Components::RollerComponent::ComputeEffectiveCoreRadiusM(
+                            r.radiusM, r.coreRadiusM, false);
+                        ImGui::TextDisabled("  Impenetrable Hub Diameter: %.3f in (%.1f mm)%s",
+                            (effCore * 2.0) / 0.0254, effCore * 2000.0,
+                            (r.coreRadiusM <= 1e-4) ? " [Auto 45%]" : "");
+                    }
+
+                    // 6b. High-RPM Centrifugal Wheel Expansion
+                    float expDiam = static_cast<float>(r.maxDiameterExpansionM);
+                    if (SliderWithDirectInput("Max Diameter Expansion (m)##ShaftExpDiam", &expDiam, 0.0f, 0.050f, "%.4f m"))
+                    {
+                        r.maxDiameterExpansionM = static_cast<double>(std::max(0.0f, expDiam));
+                        if (r.maxDiameterExpansionM > 1e-6 && r.expansionRefRpm <= 1.0)
+                        {
+                            r.expansionRefRpm = 1500.0;
+                        }
+                        state.sidecarVersion++;
+                    }
+                    if (r.maxDiameterExpansionM > 1e-6)
+                    {
+                        double expIn = r.maxDiameterExpansionM / 0.0254;
+                        double fullDiamIn = (r.radiusM * 2.0 + r.maxDiameterExpansionM) / 0.0254;
+                        ImGui::TextDisabled("  Growth: +%.3f in (+%.1f mm) -> Full Diameter: %.3f in",
+                            expIn, expIn * 25.4, fullDiamIn);
+                        float refRpm = static_cast<float>(r.expansionRefRpm > 1.0 ? r.expansionRefRpm : 1500.0);
+                        if (SliderWithDirectInput("Expansion Ref Speed (RPM)##ShaftExpRpm", &refRpm, 100.0f, 15000.0f, "%.0f RPM"))
+                        {
+                            r.expansionRefRpm = static_cast<double>(std::max(100.0f, refRpm));
+                            state.sidecarVersion++;
+                        }
                     }
 
                     // 7. Delete Shaft Button

@@ -1166,6 +1166,7 @@ namespace FRCBananaSim::Physics
             }
             if (rc.parts.empty()) continue;
 
+            rc.chassisPos = glm::vec3(0.0f);
             if (const auto* cTc = scene.GetComponent<Core::ECS::Components::TransformComponent>(rc.chassisEntity))
             {
                 rc.chassisPos = cTc->position;
@@ -1174,6 +1175,18 @@ namespace FRCBananaSim::Physics
             {
                 rc.chassisVel = cRb->linearVelocity;
                 rc.chassisAngVel = cRb->angularVelocity;
+            }
+            if (!rc.chassisBodyID.IsInvalid())
+            {
+                JPH::BodyLockRead lock(jolt.GetPhysicsSystem().GetBodyLockInterfaceNoLock(), rc.chassisBodyID);
+                if (lock.Succeeded())
+                {
+                    const JPH::RVec3 jcom = lock.GetBody().GetCenterOfMassPosition();
+                    rc.chassisPos = glm::vec3(
+                        static_cast<float>(jcom.GetX()),
+                        static_cast<float>(jcom.GetY()),
+                        static_cast<float>(jcom.GetZ()));
+                }
             }
 
             glm::vec3 totalMin(1e9f), totalMax(-1e9f);
@@ -1192,11 +1205,20 @@ namespace FRCBananaSim::Physics
                     part.angVel = rc.chassisAngVel;
                     part.comPos = rc.chassisPos;
                 }
+                else if (part.isNetSegment)
+                {
+                    // Net segments are re-posed kinematically without JointKinematicsSystem velocity writes;
+                    // derive exact rigid-body world velocity at the segment center from chassis motion.
+                    part.linVel = rc.chassisVel + glm::cross(rc.chassisAngVel, part.worldPos - rc.chassisPos);
+                    part.angVel = rc.chassisAngVel;
+                    part.comPos = part.worldPos;
+                }
                 else if (const auto* oRb = scene.GetComponent<Components::RigidBodyComponent>(part.ownerEntity))
                 {
-                    part.linVel = rc.chassisVel + oRb->linearVelocity;
-                    part.angVel = rc.chassisAngVel + oRb->angularVelocity;
-                    part.comPos = part.worldPos;
+                    // JointKinematicsSystem already writes full world velocity (parent + joint) into oRb.
+                    part.linVel = oRb->linearVelocity;
+                    part.angVel = oRb->angularVelocity;
+                    part.comPos = oTc->position;
                 }
                 else
                 {

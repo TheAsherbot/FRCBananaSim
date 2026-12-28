@@ -22,6 +22,7 @@ namespace FRCBananaSim::Interaction::Model
     {
         double radiusM = 0.0508;              ///< Outer roller radius (m).
         double lengthM = 0.3000;              ///< Roller axial length (m).
+        double coreRadiusM = 0.0;             ///< Solid inner hub radius (m) for compliant rollers (0 = auto).
         double complianceK = 0.0;             ///< Roller surface stiffness (N/m^1.5). 0 or <= 0 indicates rigid wheel (inf stiffness).
         double restitutionE = 0.30;           ///< Roller material restitution coefficient (0.0 to 1.0).
         double frictionMu = 0.70;             ///< Roller surface friction coefficient.
@@ -203,6 +204,12 @@ namespace FRCBananaSim::Interaction::Model
             bool isRigidWheel = true;
             double deltaDensifyM = 0.028; // Elastic foam limit before cell collapse densification
             double densifySpanM = 0.020;  // Remaining compressible thickness before rigid core lockup
+
+            void SetRollerRadius(double newRadiusM)
+            {
+                rollerRadiusM = newRadiusM;
+                rSum = newRadiusM + ballRadiusM;
+            }
         };
 
         /**

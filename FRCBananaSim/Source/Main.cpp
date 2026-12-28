@@ -1844,7 +1844,7 @@ int main(int argc, char* argv[])
     FRCBananaSim::Session::TransportState& lastTransportState = slot0->lastTransportState;
     auto updateBallAndRollerTracking = [&](double stepDt)
     {
-        // Sync visual roller spins from FlywheelComponent::angularPositionRad
+        // Sync visual roller spins and centrifugal radial expansion from FlywheelComponent
         for (const auto& slotRollers : slotRollerVisuals)
         for (const auto& rv : slotRollers)
         {
@@ -1853,9 +1853,21 @@ int main(int argc, char* argv[])
             auto* t = scene.GetComponent<TransformComponent>(rv.visualEntity);
             if (!fw || !t) continue;
 
-
-            float spinRad = static_cast<float>(fw->angularPositionRad * rv.speedRatio * (rv.inverted ? -1.0 : 1.0));
+            const double dirScale = rv.speedRatio * (rv.inverted ? -1.0 : 1.0);
+            float spinRad = static_cast<float>(fw->angularPositionRad * dirScale);
             t->rotation = glm::angleAxis(spinRad, rv.spinAxisLocal) * rv.baseLocalRot;
+
+            if (rv.maxDiameterExpansionM > 1e-6 && rv.baseRadiusM > 1e-6)
+            {
+                const double effR = FRCBananaSim::Robot::Mechanisms::Components::RollerComponent::ComputeEffectiveRadiusM(
+                    rv.baseRadiusM, rv.maxDiameterExpansionM, rv.expansionRefRpm,
+                    fw->angularVelocityRadPerSec * dirScale);
+                const float radialScale = static_cast<float>(effR / rv.baseRadiusM);
+                t->scale = glm::vec3(
+                    rv.baseLocalScale.x * radialScale,
+                    rv.baseLocalScale.y,
+                    rv.baseLocalScale.z * radialScale);
+            }
         }
 
         // Track ball flight & trajectory trails using transforms/velocities

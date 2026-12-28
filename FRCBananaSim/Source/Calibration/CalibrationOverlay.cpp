@@ -404,6 +404,9 @@ namespace FRCBananaSim::Calibration
                 { "complianceK", r.complianceK },
                 { "speedRatio", r.speedRatio }
             };
+            if (r.maxDiameterExpansionM > 1e-6) rSig["maxDiameterExpansionM"] = r.maxDiameterExpansionM;
+            if (r.expansionRefRpm > 1e-3) rSig["expansionRefRpm"] = r.expansionRefRpm;
+            if (r.coreRadiusM > 1e-6) rSig["coreRadiusM"] = r.coreRadiusM;
             hashes.subsystemHashes["rollers." + r.name] = ComputeCanonicalJsonSha256(rSig);
         }
 
