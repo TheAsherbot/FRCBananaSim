@@ -34,6 +34,8 @@
 #include "Robot/LinkFrame.h"
 #include "Robot/Mechanisms/Components/ArmComponent.h"
 #include "Robot/Mechanisms/Components/FlywheelComponent.h"
+#include "Robot/Mechanisms/Components/RollerComponent.h"
+#include "Robot/Schema/RobotSchemaLoader.h"
 #include "Telemetry/SliceProfileStats.h"
 #include "Telemetry/TelemeteryViewer/TelemetryManager.h"
 #include "Utils/DebugDraw.h"
@@ -204,6 +206,38 @@ namespace FRCBananaSim::Game
                 if (b.rollerRadiusM <= 0.0) b.rollerRadiusM = fw->rollerRadiusM;
             }
             return b;
+        }
+
+        // BananaGame-specific in-memory roller geometry override so
+        // FrontIntake wheels run at 4.25" base dia (+0.25"), expand up
+        // to 4.75" at speed, and bottom out at a 3.5" core dia without
+        // modifying sidecar.json on disk.
+        void ApplyGameFrontIntakeRollerTuning(Robot::Schema::RobotSidecar& sidecar)
+        {
+            constexpr double kInchesToM = 0.0254;
+            constexpr double kDiaIncreaseM = 0.25 * kInchesToM;
+            constexpr double kExpandedDiaM = 4.75 * kInchesToM;
+            constexpr double kCompressionCoreRadiusM = 0.5 * 3.5 * kInchesToM;
+
+            for (auto& mech : sidecar.mechanisms)
+            {
+                if (mech.name == "FrontIntake" && mech.rollerRadiusM > 0.04)
+                {
+                    mech.rollerRadiusM += 0.5 * kDiaIncreaseM;
+                    mech.maxDiameterExpansionM =
+                        std::max(0.0, kExpandedDiaM - 2.0 * mech.rollerRadiusM);
+                }
+            }
+            for (auto& roller : sidecar.rollers)
+            {
+                if (roller.mechanism == "FrontIntake" && roller.radiusM >= 0.045)
+                {
+                    roller.radiusM += 0.5 * kDiaIncreaseM;
+                    roller.maxDiameterExpansionM =
+                        std::max(0.0, kExpandedDiaM - 2.0 * roller.radiusM);
+                    roller.coreRadiusM = kCompressionCoreRadiusM;
+                }
+            }
         }
     }
 
@@ -422,7 +456,33 @@ namespace FRCBananaSim::Game
         slotConfig.hasExplicitStartPose = false;
         slotConfig.enableTransports = false; // game drives the plant directly
         std::string slotError;
-        if (!world.ConfigureRobotSlot(0, slotConfig, slotError))
+        Robot::Schema::RobotSchemaLoader robotLoader;
+        if (!robotLoader.LoadRobot(
+                slotConfig.paths.manifestPath,
+                slotConfig.paths.sidecarPath,
+                slotConfig.paths.materialsPath))
+        {
+            slotError = "Failed to load Schema v1 files for slot 0";
+            for (const auto& e : robotLoader.GetErrors())
+                slotError += "\n - " + e;
+            ShowFatalMessage(
+                "BananaGame could not assemble its baked robot:\n  " +
+                slotError + "\n\n" + ExpectedBundleLayout(exeDir));
+            return -1;
+        }
+        Robot::Schema::RobotSidecar tunedSidecar = robotLoader.GetSidecar();
+        ApplyGameFrontIntakeRollerTuning(tunedSidecar);
+        const auto* calPtr = robotLoader.GetCalibrationOverlay().IsEmpty()
+            ? nullptr : &robotLoader.GetCalibrationOverlay();
+        if (!world.AssembleRobotSlotFromData(
+                0,
+                robotLoader.GetManifest(),
+                tunedSidecar,
+                robotLoader.GetMaterials(),
+                slotConfig,
+                slotError,
+                calPtr,
+                &robotLoader.GetBaseSourceHashes()))
         {
             ShowFatalMessage(
                 "BananaGame could not assemble its baked robot:\n  " +
@@ -1369,6 +1429,32 @@ namespace FRCBananaSim::Game
             if (renderer.ShouldClose()) return;
             if (slot->robot.flywheelSystem) slot->robot.flywheelSystem->RenderUpdate();
             if (slot->robot.swerveSystem) slot->robot.swerveSystem->RenderUpdate();
+            for (const auto& rv : rollerVisuals)
+            {
+                if (rv.visualEntity == Core::ECS::Core::invalidEntity ||
+                    rv.driverEntity == Core::ECS::Core::invalidEntity)
+                    continue;
+                auto* fw = scene.GetComponent<
+                    Robot::Mechanisms::Components::FlywheelComponent>(rv.driverEntity);
+                auto* t = scene.GetComponent<
+                    Core::ECS::Components::TransformComponent>(rv.visualEntity);
+                if (!fw || !t) continue;
+                const double dirScale = rv.speedRatio * (rv.inverted ? -1.0 : 1.0);
+                const float spinRad = static_cast<float>(fw->angularPositionRad * dirScale);
+                t->rotation = glm::angleAxis(spinRad, rv.spinAxisLocal) * rv.baseLocalRot;
+                if (rv.maxDiameterExpansionM > 1e-6 && rv.baseRadiusM > 1e-6)
+                {
+                    const double effR =
+                        Robot::Mechanisms::Components::RollerComponent::ComputeEffectiveRadiusM(
+                            rv.baseRadiusM, rv.maxDiameterExpansionM,
+                            rv.expansionRefRpm, fw->angularVelocityRadPerSec * dirScale);
+                    const float radialScale = static_cast<float>(effR / rv.baseRadiusM);
+                    t->scale = glm::vec3(
+                        rv.baseLocalScale.x * radialScale,
+                        rv.baseLocalScale.y,
+                        rv.baseLocalScale.z * radialScale);
+                }
+            }
             // Indicator lights: bright while the bound zone/segment
             // is active per the timeline, flashing before a shift
             // ends, dim otherwise (ScoringEngine::IndicatorLit,
