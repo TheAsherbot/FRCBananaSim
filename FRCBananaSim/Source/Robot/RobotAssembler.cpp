@@ -1092,18 +1092,11 @@ namespace FRCBananaSim::Robot
                     jc.maxLimit = 0.0f;
                 }
 
-                // Rest-pose capture for forward kinematics at spawn.
-                // The CAD rest pose is q = 0 unless the joint limits
-                // exclude 0 (e.g. a turret authored over [pi/2, 3pi/2]):
-                // then the mechanism plant's hard stop forces q to the
-                // nearest limit on its first step, so seed the joint
-                // state and the FK rest position at that same limit.
-                // Seeding q = 0 with restPosition = 0 left the plant to
-                // snap q to the limit while FK rotated the link subtree
-                // (q - restPosition) away from its CAD pose.
-                // Hinges only: arm/differential plants enforce the joint
-                // limits as hard stops; the elevator plant's stops are
-                // its own height limits, not the slider joint limits.
+                // Seed physics state q inside [minLimit, maxLimit] so the
+                // plant doesn't hit an instant step-1 discontinuity, while
+                // keeping restPosition = 0 so CAD q=0 remains the FK zero
+                // reference (e.g. a turret authored over [90 deg, 270 deg]
+                // physically sweeps 90..270 deg CCW from CAD forward).
                 const float restQ = (jc.type == Physics::Components::JointType::Hinge &&
                         jc.hasLimits && jc.minLimit <= jc.maxLimit)
                     ? std::clamp(0.0f, jc.minLimit, jc.maxLimit)
@@ -1116,7 +1109,7 @@ namespace FRCBananaSim::Robot
                 jc.restChildRotation = linkPoses[joint.childLink].worldRot;
                 jc.restAnchorWorld = worldAnchor;
                 jc.restAxisWorld = worldAxis;
-                jc.restPosition = restQ;
+                jc.restPosition = 0.0f;
 
                 scene.AddComponent(jointEntity, jc);
             }

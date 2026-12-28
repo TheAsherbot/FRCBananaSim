@@ -529,8 +529,8 @@ namespace FRCBananaSim::Tests
                     const glm::dvec3 nwuAfterDrive = Field::FieldCoords::EngineToWpiNwu(glm::dvec3(cwAfterDrive.position), fl, fw);
                     TEST_EXPECT_TRUE(ctx, (nwuAfterDrive.x - nwuBeforeDrive.x) > 0.3);
 
-                    // Reposition within Robot Comp 2's [0, +180 deg] turret arc where hub rim tags are visible,
-                    // aim & shoot: AutoAim + Turret + Shooter must aim along hub azimuth and launch ball!
+                    // Verify turret sweep is [90, 270 deg] CCW:
+                    // Forward target (+38 deg) must be out of stops; facing -90 deg (Right) puts hub at +128 deg CCW (in range).
                     RobotLogic::Vec3 rimTarget = hub;
                     {
                         double sx = 0.0, sy = 0.0, sz = 0.0;
@@ -556,6 +556,15 @@ namespace FRCBananaSim::Tests
                     drive.Reset();
                     GameActions shootAct;
                     shootAct.shoot = true;
+                    for (int k = 0; k < 40; ++k) stepBot(shootAct, 0.005);
+                    TEST_EXPECT_TRUE(ctx, sol.valid);
+                    TEST_EXPECT_FALSE(ctx, sol.turretInRange);
+
+                    // Now rotate robot -90 deg (heading = -pi/2) -> hub at (4.53, 3.84) is ~+128 deg CCW (inside [90, 270 deg]):
+                    world.TeleportRobot(0, glm::dvec3(3.10, 2.70, 0.002), -0.5 * 3.14159265358979323846, false);
+                    limelight.Reset();
+                    shooter.Reset();
+                    drive.Reset();
                     bool fedAtLeastOnce = false;
                     for (int k = 0; k < 500; ++k) // 2.5s
                     {
@@ -570,8 +579,9 @@ namespace FRCBananaSim::Tests
                     TEST_EXPECT_TRUE(ctx, shooter.GetStatus().hoodSettled);
                     TEST_EXPECT_TRUE(ctx, fedAtLeastOnce);
 
-                    // Launch a real ball through funnel -> flywheel -> turret and verify launch azimuth points at hub
-                    const glm::dvec3 bNwu(3.10 - 0.14, 2.70, 0.28);
+                    // Turret pivot sits at -0.227 m in robot +X; at heading -90 deg (+X -> -Y field),
+                    // basket center is at y + 0.14 = 2.84 in field NWU:
+                    const glm::dvec3 bNwu(3.10, 2.70 + 0.14, 0.28);
                     const auto bEng = Field::FieldCoords::WpiNwuToEngine(bNwu, fl, fw);
                     auto ball = world.SpawnFreeGamePiece(glm::vec3(bEng), glm::vec3(0.0f));
                     glm::dvec3 exitVelNwu(0.0);
@@ -586,7 +596,7 @@ namespace FRCBananaSim::Tests
                             exitVelNwu = { lw.linearVelocity.z, lw.linearVelocity.x, lw.linearVelocity.y };
                     }
                     const double shotAzRad = std::atan2(exitVelNwu.y, exitVelNwu.x);
-                    const double wantAzRad = std::atan2(hub.y - 2.70, hub.x - (3.10 - 0.227));
+                    const double wantAzRad = std::atan2(hub.y - (2.70 + 0.227), hub.x - 3.10);
                     const double azErrDeg = std::abs(glm::degrees(RobotLogic::WrapPi(shotAzRad - wantAzRad)));
                     TEST_EXPECT_TRUE(ctx, maxZ > 1.3);
                     TEST_EXPECT_TRUE(ctx, azErrDeg < 10.0);
