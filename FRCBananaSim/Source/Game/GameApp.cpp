@@ -1123,7 +1123,9 @@ namespace FRCBananaSim::Game
                          slot->outputs, inputs);
             turret.Apply(holdTurretAzimuthRad, slot->outputs, inputs);
             RobotLogic::ShooterModule::Command shootCmd;
-            shootCmd.spinUp = effective.shoot;
+            // Keep flywheel continuously spun up throughout active play so shots
+            // fire immediately without spinup lag when holding Shoot.
+            shootCmd.spinUp = driverAllowed;
             shootCmd.feedRequested = effective.shoot;
             // User override: if holding Shoot (Space / trigger), feed and fire
             // whether the turret is aimed / in-range or not.
@@ -1422,58 +1424,12 @@ namespace FRCBananaSim::Game
             menuInfo.rebindingController = &rebindingController;
             menuInfo.settingsChanged = &settingsChanged;
 
-            std::string shootStatus;
-            bool shootReady = false;
-            if (state == State::Playing && actions.shoot)
-            {
-                if (!shooter.GetStatus().flywheelAtSpeed)
-                {
-                    shootStatus = "Spinning up flywheel...";
-                }
-                else if (!shooter.GetStatus().hoodSettled)
-                {
-                    shootStatus = "Adjusting hood...";
-                }
-                else if (!hasHub)
-                {
-                    shootStatus = "Firing (no hub target in pack)";
-                    shootReady = true;
-                }
-                else if (!estimate.valid)
-                {
-                    shootStatus = "Firing (no AprilTag lock)";
-                    shootReady = true;
-                }
-                else if (!solution.valid)
-                {
-                    shootStatus = "Firing (out of auto-aim range)";
-                    shootReady = true;
-                }
-                else if (!solution.turretInRange)
-                {
-                    shootStatus = "Firing (hub outside turret 90-270 deg)";
-                    shootReady = true;
-                }
-                else if (!turret.GetStatus().onTarget)
-                {
-                    shootStatus = "Firing (turret slewing)";
-                    shootReady = true;
-                }
-                else
-                {
-                    shootStatus = "Firing";
-                    shootReady = true;
-                }
-            }
-
             MenuResult desktopMenu;
             MenuResult vrMenu;
             auto drawGameUi = [&](MenuResult& outMenu)
             {
                 if (state == State::Playing || state == State::Countdown)
                     DrawHud(hudState);
-                if (state == State::Playing && !shootStatus.empty())
-                    DrawShootStatus(shootStatus, shootReady);
                 if (state == State::Countdown)
                     DrawCountdown(countdown.DisplaySeconds());
 

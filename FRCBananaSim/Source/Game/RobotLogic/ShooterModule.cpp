@@ -94,7 +94,7 @@ namespace FRCBananaSim::Game::RobotLogic
             0.08, 0.0, 0.0, 0.10, 0.11, 0.0, 0.0 };
         for (const auto& roller : feedRollers)
         {
-            if (!cmd.spinUp && !cmd.feedRequested) continue; // idle: see above
+            if (!cmd.feedRequested) continue; // keep idle or shared intake/basket roller demand intact
             if (!m_status.feeding || roller.rollerRadiusM <= 1e-4)
             {
                 CommandDisabled(roller, inputs);

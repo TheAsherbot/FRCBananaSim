@@ -517,7 +517,7 @@ namespace FRCBananaSim::Tests
                         intake.Apply(act.intake, act.liftIntake && !act.shoot, slot->outputs, inp);
                         turret.Apply(holdAz, slot->outputs, inp);
                         RobotLogic::ShooterModule::Command sc;
-                        sc.spinUp = act.shoot;
+                        sc.spinUp = true; // matches GameApp: flywheel stays spun up while active
                         sc.feedRequested = act.shoot;
                         sc.turretOnTarget = act.shoot;
                         sc.targetExitSpeedMps = sol.valid ? sol.exitSpeedMps : 8.0;

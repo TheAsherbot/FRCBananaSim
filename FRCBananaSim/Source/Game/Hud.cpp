@@ -57,24 +57,6 @@ namespace FRCBananaSim::Game
         ImGui::PopStyleColor();
     }
 
-    void DrawShootStatus(const std::string& status, bool ready)
-    {
-        if (status.empty()) return;
-        const ImVec2 display = ImGui::GetIO().DisplaySize;
-        ImGui::SetNextWindowPos(ImVec2(display.x * 0.5f, 64.0f),
-                                ImGuiCond_Always, ImVec2(0.5f, 0.0f));
-        ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.05f, 0.05f, 0.08f, 0.78f));
-        ImGui::Begin("##shoot_status", nullptr,
-            ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoDecoration |
-            ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoFocusOnAppearing);
-        const ImVec4 color = ready
-            ? ImVec4(0.45f, 1.0f, 0.55f, 1.0f)
-            : ImVec4(1.0f, 0.80f, 0.30f, 1.0f);
-        ImGui::TextColored(color, "%s", status.c_str());
-        ImGui::End();
-        ImGui::PopStyleColor();
-    }
-
     void DrawDebugOverlay(const std::vector<std::string>& lines)
     {
         ImGui::SetNextWindowPos(ImVec2(16.0f, 64.0f), ImGuiCond_Always);
