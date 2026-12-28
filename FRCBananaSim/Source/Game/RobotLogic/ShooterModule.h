@@ -14,14 +14,12 @@ namespace FRCBananaSim::Game::RobotLogic
         struct Config
         {
             // Ball exit speed / flywheel surface speed for a single
-            // flywheel + hood squeeze. Estimate: measure on the real
-            // robot (or in Main shot records) and set here; AutoAim
-            // solves exit speed, this converts it to flywheel speed.
-            double exitSpeedRatioEstimate = 0.85;
-            // Flywheel spin sign that shoots forward. Estimate: -1 for a
-            // top flywheel over the ball (axis +Y NWU). Flip here if
-            // shots eject backward on the Windows build.
-            double flywheelDirectionSignEstimate = -1.0;
+            // flywheel + stationary hood squeeze (theoretically ~0.5 for
+            // rolling contact; measured ~0.44-0.46 on Robot Comp 2 in Jolt).
+            double exitSpeedRatioEstimate = 0.45;
+            // Flywheel spin sign that launches balls upward along the hood
+            // and out the front (+Y right-hand spin in Robot Comp 2 Jolt).
+            double flywheelDirectionSignEstimate = 1.0;
             // Feed roller surface speed + direction (same convention as
             // IntakeModule rollers). Estimates.
             double feedSurfaceSpeedMpsEstimate = 3.0;

@@ -7,8 +7,11 @@ namespace FRCBananaSim::Game::RobotLogic
     {
         if (config.jointAtForwardRadEstimate >= 0.0)
             return config.jointAtForwardRadEstimate;
+        // RobotAssembler seeds hinge restPosition = clamp(0, minLimit, maxLimit),
+        // so the CAD rest pose (facing +X forward) sits at 0 when in limits,
+        // or at the nearest limit (e.g. 90 deg for [90 deg, 270 deg]).
         if (turret.hasLimits)
-            return 0.5 * (turret.minJointRad + turret.maxJointRad);
+            return Clamp(0.0, turret.minJointRad, turret.maxJointRad);
         return 0.0;
     }
     double TurretModule::JointForAzimuth(double azimuthRad) const
@@ -41,7 +44,12 @@ namespace FRCBananaSim::Game::RobotLogic
         m_status.present = turret.present;
         m_status.minAzimuthRad = MinAzimuthRad();
         m_status.maxAzimuthRad = MaxAzimuthRad();
-        m_status.targetAzimuthRad = WrapPi(targetAzimuthRad);
+        double wrapped = WrapPi(targetAzimuthRad);
+        if (wrapped < m_status.minAzimuthRad && wrapped + kTwoPi <= m_status.maxAzimuthRad)
+            wrapped += kTwoPi;
+        else if (wrapped > m_status.maxAzimuthRad && wrapped - kTwoPi >= m_status.minAzimuthRad)
+            wrapped -= kTwoPi;
+        m_status.targetAzimuthRad = wrapped;
         m_status.targetInRange =
             m_status.targetAzimuthRad >= m_status.minAzimuthRad &&
             m_status.targetAzimuthRad <= m_status.maxAzimuthRad;

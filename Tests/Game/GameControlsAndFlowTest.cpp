@@ -529,16 +529,35 @@ namespace FRCBananaSim::Tests
                     const glm::dvec3 nwuAfterDrive = Field::FieldCoords::EngineToWpiNwu(glm::dvec3(cwAfterDrive.position), fl, fw);
                     TEST_EXPECT_TRUE(ctx, (nwuAfterDrive.x - nwuBeforeDrive.x) > 0.3);
 
-                    // Reposition at Blue2 start pose (where limelight-main sees tags) and hold shoot:
-                    // AutoAim + Turret + Shooter must aim and feed!
-                    world.TeleportRobot(0, glm::dvec3(3.30, 4.01, 0.002), 0.0, true);
+                    // Reposition within Robot Comp 2's [0, +180 deg] turret arc where hub rim tags are visible,
+                    // aim & shoot: AutoAim + Turret + Shooter must aim along hub azimuth and launch ball!
+                    RobotLogic::Vec3 rimTarget = hub;
+                    {
+                        double sx = 0.0, sy = 0.0, sz = 0.0;
+                        int cnt = 0;
+                        for (const auto& col : fm.colliders)
+                        {
+                            std::string ln = lowerStr(col.name);
+                            if (ln.find("hub") != std::string::npos && ln.find("rim") != std::string::npos &&
+                                std::hypot(col.centerM.x - hub.x, col.centerM.y - hub.y) <= 1.5)
+                            {
+                                sx += col.centerM.x; sy += col.centerM.y; sz += col.centerM.z; ++cnt;
+                            }
+                        }
+                        if (cnt > 0) rimTarget = { sx / cnt, sy / cnt, sz / cnt };
+                    }
+                    hub = rimTarget;
+                    autoAim.config.shooterOffsetRobotM_Estimate = { -0.227, 0.0, 0.55 };
+
+                    world.ClearAllGamePieces();
+                    world.TeleportRobot(0, glm::dvec3(3.10, 2.70, 0.002), 0.0, true);
                     limelight.Reset();
                     shooter.Reset();
                     drive.Reset();
                     GameActions shootAct;
                     shootAct.shoot = true;
                     bool fedAtLeastOnce = false;
-                    for (int k = 0; k < 300; ++k) // 1.5s
+                    for (int k = 0; k < 500; ++k) // 2.5s
                     {
                         stepBot(shootAct, 0.005);
                         if (shooter.GetStatus().feeding) fedAtLeastOnce = true;
@@ -550,6 +569,27 @@ namespace FRCBananaSim::Tests
                     TEST_EXPECT_TRUE(ctx, shooter.GetStatus().flywheelAtSpeed);
                     TEST_EXPECT_TRUE(ctx, shooter.GetStatus().hoodSettled);
                     TEST_EXPECT_TRUE(ctx, fedAtLeastOnce);
+
+                    // Launch a real ball through funnel -> flywheel -> turret and verify launch azimuth points at hub
+                    const glm::dvec3 bNwu(3.10 - 0.14, 2.70, 0.28);
+                    const auto bEng = Field::FieldCoords::WpiNwuToEngine(bNwu, fl, fw);
+                    auto ball = world.SpawnFreeGamePiece(glm::vec3(bEng), glm::vec3(0.0f));
+                    glm::dvec3 exitVelNwu(0.0);
+                    double maxZ = 0.0;
+                    for (int k = 0; k < 300; ++k)
+                    {
+                        stepBot(shootAct, 0.005);
+                        const auto lw = Robot::LinkFrame::GetWorld(scene, ball, &world.GetJoltContext());
+                        const auto pNwu = Field::FieldCoords::EngineToWpiNwu(glm::dvec3(lw.position), fl, fw);
+                        if (pNwu.z > maxZ) maxZ = pNwu.z;
+                        if (pNwu.z > 0.72 && std::hypot(exitVelNwu.x, exitVelNwu.y) < 0.1)
+                            exitVelNwu = { lw.linearVelocity.z, lw.linearVelocity.x, lw.linearVelocity.y };
+                    }
+                    const double shotAzRad = std::atan2(exitVelNwu.y, exitVelNwu.x);
+                    const double wantAzRad = std::atan2(hub.y - 2.70, hub.x - (3.10 - 0.227));
+                    const double azErrDeg = std::abs(glm::degrees(RobotLogic::WrapPi(shotAzRad - wantAzRad)));
+                    TEST_EXPECT_TRUE(ctx, maxZ > 1.3);
+                    TEST_EXPECT_TRUE(ctx, azErrDeg < 10.0);
                 }
                 world.Shutdown();
             }

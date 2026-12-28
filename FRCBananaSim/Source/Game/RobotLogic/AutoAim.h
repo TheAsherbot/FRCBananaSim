@@ -42,10 +42,8 @@ namespace FRCBananaSim::Game::RobotLogic
             double spinFactorEstimate = 1.0;
             // Hood joint -> launch elevation mapping:
             // elevation = baseElevation + hoodSign * hoodJoint.
-            // Estimates: hood joint travel on Comp 2 is 0..15 deg; the
-            // base elevation is not in the sidecar. Measure on the real
-            // robot / in Main and set here.
-            double baseElevationRadEstimate = 48.0 * kPi / 180.0;
+            // Measured on Robot Comp 2 in Jolt: ~62-67 deg at hood 0.
+            double baseElevationRadEstimate = 62.0 * kPi / 180.0;
             double hoodSignEstimate = 1.0;
             double hoodMinJointRad = 0.0;
             double hoodMaxJointRad = 0.262;

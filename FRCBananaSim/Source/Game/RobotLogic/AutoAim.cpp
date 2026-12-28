@@ -282,6 +282,15 @@ namespace FRCBananaSim::Game::RobotLogic
             sol.reason = "aim solve did not converge";
             return sol;
         }
+        if (c.hasTurret)
+        {
+            if (sol.turretAzimuthRad < c.turretMinAzimuthRad &&
+                sol.turretAzimuthRad + kTwoPi <= c.turretMaxAzimuthRad)
+                sol.turretAzimuthRad += kTwoPi;
+            else if (sol.turretAzimuthRad > c.turretMaxAzimuthRad &&
+                     sol.turretAzimuthRad - kTwoPi >= c.turretMinAzimuthRad)
+                sol.turretAzimuthRad -= kTwoPi;
+        }
         sol.turretInRange = !c.hasTurret ||
             (sol.turretAzimuthRad >= c.turretMinAzimuthRad &&
              sol.turretAzimuthRad <= c.turretMaxAzimuthRad);

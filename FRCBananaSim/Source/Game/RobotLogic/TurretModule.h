@@ -15,9 +15,9 @@ namespace FRCBananaSim::Game::RobotLogic
         struct Config
         {
             // Joint angle that points the shooter at robot forward.
-            // Estimate: center of the hard stops. Set from the real
-            // robot's turret zero when measured.
-            double jointAtForwardRadEstimate = -1.0; // <0 = use limit center
+            // Estimate: <0 uses CAD rest pose clamp(0, min, max) matching
+            // RobotAssembler::restPosition. Set explicitly if measured otherwise.
+            double jointAtForwardRadEstimate = -1.0;
             // +1 = increasing joint angle rotates CCW (toward robot left).
             // Estimate: flip here if aim mirrors on the Windows build.
             double directionSignEstimate = 1.0;

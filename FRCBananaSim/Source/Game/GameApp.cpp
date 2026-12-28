@@ -578,8 +578,9 @@ namespace FRCBananaSim::Game
         autoAim.config.turretMinAzimuthRad = turret.MinAzimuthRad();
         autoAim.config.turretMaxAzimuthRad = turret.MaxAzimuthRad();
 
-        // Hub target: blue alliance hub scoring zone from the field pack
-        // (blue alliance is the default; no alliance pick yet).
+        // Hub target: blue alliance hub scoring zone from the field pack,
+        // refined to the hub funnel opening (rim/top colliders) when present
+        // so ballistic arcs enter the funnel rather than hitting the back/exit chute.
         bool hasHub = false;
         RobotLogic::Vec3 hubTarget;
         for (const auto& zone : fieldManifest.scoringZones)
@@ -593,6 +594,53 @@ namespace FRCBananaSim::Game
                 hubTarget = { zone.centerM.x, zone.centerM.y, zone.centerM.z };
                 hasHub = true;
                 if (isHub) break;
+            }
+        }
+        if (hasHub)
+        {
+            double sumX = 0.0, sumY = 0.0, sumZ = 0.0;
+            int rimCount = 0;
+            for (const auto& col : fieldManifest.colliders)
+            {
+                if (!Contains(col.name, "hub") || !Contains(col.name, "rim")) continue;
+                const double dx = col.centerM.x - hubTarget.x;
+                const double dy = col.centerM.y - hubTarget.y;
+                if (std::hypot(dx, dy) <= 1.5)
+                {
+                    sumX += col.centerM.x;
+                    sumY += col.centerM.y;
+                    sumZ += col.centerM.z;
+                    ++rimCount;
+                }
+            }
+            if (rimCount > 0)
+            {
+                hubTarget.x = sumX / rimCount;
+                hubTarget.y = sumY / rimCount;
+                hubTarget.z = sumZ / rimCount;
+            }
+        }
+        for (const auto& cfg : slot->loadedSidecar.mechanisms)
+        {
+            if (Lower(cfg.role) == "turret")
+            {
+                auto it = slot->robot.mechanismEntities.find(cfg.name);
+                if (it != slot->robot.mechanismEntities.end())
+                {
+                    if (auto* arm = scene.GetComponent<Robot::Mechanisms::Components::ArmComponent>(it->second);
+                        arm && arm->jointEntity != Core::ECS::Core::invalidEntity)
+                    {
+                        if (auto* jc = scene.GetComponent<Physics::Components::JointComponent>(arm->jointEntity);
+                            jc && jc->restCaptured)
+                        {
+                            const glm::vec3 engOff = glm::inverse(jc->restParentRotation) *
+                                (jc->restAnchorWorld - jc->restParentPosition);
+                            autoAim.config.shooterOffsetRobotM_Estimate.x = engOff.z;
+                            autoAim.config.shooterOffsetRobotM_Estimate.y = engOff.x;
+                        }
+                    }
+                }
+                break;
             }
         }
         // Ball size/mass from the field pack piece type when declared.
