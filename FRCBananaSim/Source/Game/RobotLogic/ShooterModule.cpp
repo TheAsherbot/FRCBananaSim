@@ -23,11 +23,10 @@ namespace FRCBananaSim::Game::RobotLogic
                 if (!m_simHoodInitialized)
                 {
                     m_simHoodInitialized = true;
-                    m_simHoodJointRad = ClampToLimits(hood, 0.0);
+                    m_simHoodJointRad = ClampToLimits(hood, target);
                 }
-                const double settleS = std::max(0.05, config.hoodServoSettleS_Estimate);
-                const double slewRate = 0.15 / settleS; // 0.15 rad step settles in hoodServoSettleS_Estimate
-                const double maxDelta = std::max(0.0, dtS) * slewRate;
+                const double maxDelta = std::max(0.0, dtS) *
+                    std::max(0.1, config.hoodServoSlewRadPerSecEstimate);
                 const double diff = target - m_simHoodJointRad;
                 if (std::abs(diff) <= maxDelta) m_simHoodJointRad = target;
                 else m_simHoodJointRad += std::copysign(maxDelta, diff);
@@ -64,10 +63,9 @@ namespace FRCBananaSim::Game::RobotLogic
 
         if (flywheel.present && cmd.spinUp && targetJointRadPerSec != 0.0)
         {
-            // Velocity gains (V per rotor RPS) with kI=0 to avoid current-limited spinup windup
-            // overshoot; kV=0.092 matches Kraken X44 Ke while strong kP keeps X60 within band.
+            // Kraken X44 free speed 7758 rpm = 129 rotor RPS at 12V -> kV = 0.093.
             static constexpr Control::ClosedLoopGains kFlywheelGains{
-                0.50, 0.0, 0.0, 0.12, 0.092, 0.0, 0.0 };
+                0.20, 0.0, 0.0, 0.10, 0.093, 0.0, 0.0 };
             CommandJointVelocity(flywheel, targetJointRadPerSec,
                                  kFlywheelGains, inputs);
         }
@@ -86,23 +84,42 @@ namespace FRCBananaSim::Game::RobotLogic
             actualMag >= config.atSpeedFraction * targetMag &&
             actualMag <= config.atSpeedOvershoot * targetMag;
 
-        // --- Feed interlock ---
-        m_status.feeding = cmd.feedRequested && cmd.turretOnTarget &&
-            m_status.flywheelAtSpeed && m_status.hoodSettled &&
-            m_status.hasFeed;
+        // --- Feed ---
+        // Space held feeds when cmd.feedRequested && cmd.turretOnTarget.
+        m_status.feeding = cmd.feedRequested && cmd.turretOnTarget && m_status.hasFeed;
         static constexpr Control::ClosedLoopGains kFeedGains{
-            0.08, 0.0, 0.0, 0.10, 0.11, 0.0, 0.0 };
+            0.15, 0.0, 0.0, 0.10, 0.093, 0.0, 0.0 };
         for (const auto& roller : feedRollers)
         {
-            if (!cmd.feedRequested) continue; // keep idle or shared intake/basket roller demand intact
+            if (!cmd.feedRequested)
+            {
+                // Reverse the funnel gently while not shooting so balls back
+                // away from the spinning flywheel instead of creeping into it.
+                // Leave shared BottomBasket untouched for IntakeModule.
+                if (roller.name.find("unnel") != std::string::npos &&
+                    roller.rollerRadiusM > 1e-4)
+                {
+                    const double jointRadPerSec = -roller.directionSign *
+                        config.feedDirectionSignEstimate *
+                        config.feedSurfaceSpeedMpsEstimate /
+                        roller.rollerRadiusM;
+                    CommandJointVelocity(roller, jointRadPerSec,
+                                         kFeedGains, inputs);
+                }
+                continue;
+            }
             if (!m_status.feeding || roller.rollerRadiusM <= 1e-4)
             {
                 CommandDisabled(roller, inputs);
                 continue;
             }
+            const double speedScale =
+                (roller.name.find("asket") != std::string::npos)
+                    ? config.indexerSpeedScaleEstimate : 1.0;
             const double jointRadPerSec = roller.directionSign *
                 config.feedDirectionSignEstimate *
-                config.feedSurfaceSpeedMpsEstimate / roller.rollerRadiusM;
+                config.feedSurfaceSpeedMpsEstimate * speedScale /
+                roller.rollerRadiusM;
             CommandJointVelocity(roller, jointRadPerSec, kFeedGains, inputs);
         }
     }

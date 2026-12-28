@@ -589,46 +589,46 @@ namespace FRCBananaSim::Game
         autoAim.config.turretMinAzimuthRad = turret.MinAzimuthRad();
         autoAim.config.turretMaxAzimuthRad = turret.MaxAzimuthRad();
 
-        // Hub target: blue alliance hub scoring zone from the field pack,
-        // refined to the hub funnel opening (rim/top colliders) when present
-        // so ballistic arcs enter the funnel rather than hitting the back/exit chute.
+        // Hub target: the Blue hub funnel opening (rim/top colliders), not
+        // the internal drop-chute zone center, so ballistic arcs clear the
+        // rim cleanly.
         bool hasHub = false;
         RobotLogic::Vec3 hubTarget;
-        for (const auto& zone : fieldManifest.scoringZones)
         {
-            if (!Contains(zone.alliance, "blue")) continue;
-            if (zone.type != "PieceEntersZone") continue;
-            const bool isHub = Contains(zone.id, "hub") ||
-                               Contains(zone.name, "hub");
-            if (isHub || !hasHub)
-            {
-                hubTarget = { zone.centerM.x, zone.centerM.y, zone.centerM.z };
-                hasHub = true;
-                if (isHub) break;
-            }
-        }
-        if (hasHub)
-        {
-            double sumX = 0.0, sumY = 0.0, sumZ = 0.0;
+            double sumX = 0.0, sumY = 0.0, topZ = 0.0;
             int rimCount = 0;
             for (const auto& col : fieldManifest.colliders)
             {
-                if (!Contains(col.name, "hub") || !Contains(col.name, "rim")) continue;
-                const double dx = col.centerM.x - hubTarget.x;
-                const double dy = col.centerM.y - hubTarget.y;
-                if (std::hypot(dx, dy) <= 1.5)
-                {
-                    sumX += col.centerM.x;
-                    sumY += col.centerM.y;
-                    sumZ += col.centerM.z;
-                    ++rimCount;
-                }
+                if (!Contains(col.name, "hub") || !Contains(col.name, "rim"))
+                    continue;
+                if (col.centerM.x > fieldLengthM * 0.5) continue;
+                sumX += col.centerM.x;
+                sumY += col.centerM.y;
+                topZ = std::max(topZ, col.centerM.z + col.halfExtentsM.z);
+                ++rimCount;
             }
             if (rimCount > 0)
             {
-                hubTarget.x = sumX / rimCount;
-                hubTarget.y = sumY / rimCount;
-                hubTarget.z = sumZ / rimCount;
+                hubTarget = { sumX / rimCount, sumY / rimCount, topZ };
+                hasHub = true;
+            }
+        }
+        if (!hasHub)
+        {
+            for (const auto& zone : fieldManifest.scoringZones)
+            {
+                if (!Contains(zone.alliance, "blue")) continue;
+                if (zone.type != "PieceEntersZone") continue;
+                const bool isHub = Contains(zone.id, "hub") ||
+                                   Contains(zone.name, "hub");
+                if (isHub || !hasHub)
+                {
+                    const double topZ = zone.centerM.z +
+                        std::max(zone.halfExtentsM.z, zone.halfHeightM);
+                    hubTarget = { zone.centerM.x, zone.centerM.y, topZ };
+                    hasHub = true;
+                    if (isHub) break;
+                }
             }
         }
         for (const auto& cfg : slot->loadedSidecar.mechanisms)
@@ -907,7 +907,8 @@ namespace FRCBananaSim::Game
         uint64_t profAutoAimCalls = 0;
         AnalyticalLimelight::Estimate estimate;
         RobotLogic::AutoAim::Solution solution;
-        double holdTurretAzimuthRad = 0.0;
+        double holdWorldAzimuthRad = 0.0;
+        bool hasHoldWorldAzimuth = false;
         bool hasVisionFix = false;
         RobotLogic::Vec3 lastVisionPosNwu{};
         double lastVisionYawRad = 0.0;
@@ -963,7 +964,8 @@ namespace FRCBananaSim::Game
             lastVisionSimTimeS = 0.0;
             estimate = AnalyticalLimelight::Estimate{};
             solution = RobotLogic::AutoAim::Solution{};
-            holdTurretAzimuthRad = 0.0;
+            holdWorldAzimuthRad = 0.0;
+            hasHoldWorldAzimuth = false;
             nextSolveS = simTimeS;
             cameras.Snap(robotEnginePos());
         };
@@ -1096,13 +1098,20 @@ namespace FRCBananaSim::Game
             {
                 nextSolveS = simTimeS + 0.04; // 25 Hz aim solve
                 RobotLogic::AutoAim::Input aimIn;
-                aimIn.robotPosNwu = estimate.botposeNwu;
-                aimIn.robotYawRad = estimate.botposeYawRad;
+                // Prefer Limelight botpose when tags are visible; otherwise
+                // fall back to chassis odometry/gyro so distance hood + flywheel
+                // speed stay live regardless of tag visibility.
+                aimIn.robotPosNwu = estimate.valid
+                    ? estimate.botposeNwu
+                    : RobotLogic::Vec3{ robotPosNwu.x, robotPosNwu.y, 0.0 };
+                aimIn.robotYawRad = estimate.valid
+                    ? estimate.botposeYawRad
+                    : slot->outputs.gyroYaw;
                 // Chassis velocity stands in for odometry velocity
                 // (estimate: no odometry noise modeled in the game).
                 aimIn.chassisVelNwu = chassisVelNwu;
                 aimIn.targetNwu = hubTarget;
-                aimIn.hasBotpose = estimate.valid && hasHub;
+                aimIn.hasBotpose = hasHub;
                 const auto aaStart = cliProfileFrames ? std::chrono::steady_clock::now()
                                                       : std::chrono::steady_clock::time_point{};
                 solution = autoAim.Solve(aimIn);
@@ -1113,7 +1122,11 @@ namespace FRCBananaSim::Game
                     ++profAutoAimCalls;
                 }
                 if (solution.valid)
-                    holdTurretAzimuthRad = solution.turretAzimuthRad;
+                {
+                    holdWorldAzimuthRad = RobotLogic::WrapPi(
+                        solution.turretAzimuthRad + aimIn.robotYawRad);
+                    hasHoldWorldAzimuth = true;
+                }
             }
 
             // Run intake (FrontIntake/BackIntake/BottomBasket) whenever intake is held,
@@ -1121,7 +1134,10 @@ namespace FRCBananaSim::Game
             intake.Apply(effective.intake,
                          effective.liftIntake && !effective.shoot,
                          slot->outputs, inputs);
-            turret.Apply(holdTurretAzimuthRad, slot->outputs, inputs);
+            const double turretTargetAzimuthRad = hasHoldWorldAzimuth
+                ? RobotLogic::WrapPi(holdWorldAzimuthRad - slot->outputs.gyroYaw)
+                : 0.5 * (turret.MinAzimuthRad() + turret.MaxAzimuthRad());
+            turret.Apply(turretTargetAzimuthRad, slot->outputs, inputs);
             RobotLogic::ShooterModule::Command shootCmd;
             // Keep flywheel continuously spun up throughout active play so shots
             // fire immediately without spinup lag when holding Shoot.

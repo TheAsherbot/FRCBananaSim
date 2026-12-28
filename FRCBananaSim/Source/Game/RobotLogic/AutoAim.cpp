@@ -16,6 +16,29 @@ namespace FRCBananaSim::Game::RobotLogic
         }
         double Length(const Vec3& a) { return std::sqrt(a.x * a.x + a.y * a.y + a.z * a.z); }
 
+        // Closed-form parabola seed for bracketing the drag+Magnus solver.
+        bool SolveParabola(double shooterHeightM, double hubHeightM,
+                           double distanceM, double hoodElevRad,
+                           double gravityMps2,
+                           double& outExitSpeedMps, double& outEntryAngleDeg,
+                           double& outFlightTimeS)
+        {
+            const double dz = hubHeightM - shooterHeightM;
+            const double cosE = std::cos(hoodElevRad);
+            const double tanE = std::tan(hoodElevRad);
+            const double denom = 2.0 * cosE * cosE * (distanceM * tanE - dz);
+            if (distanceM <= 1e-4 || cosE <= 1e-4 || denom <= 1e-6)
+                return false;
+
+            outExitSpeedMps = std::sqrt(gravityMps2 * distanceM * distanceM / denom);
+            outFlightTimeS = distanceM / (outExitSpeedMps * cosE);
+            const double slopeAtHub = 2.0 * dz / distanceM - tanE;
+            if (slopeAtHub >= 0.0)
+                return false;
+            outEntryAngleDeg = std::atan(-slopeAtHub) * 180.0 / kPi;
+            return true;
+        }
+
         bool IntegrateToPlaneWithDt(const AutoAim::Config& c,
                                     const Vec3& pos, const Vec3& vel,
                                     const Vec3& relVel, double planeZ,
@@ -137,12 +160,12 @@ namespace FRCBananaSim::Game::RobotLogic
             return sol;
         }
 
-        const double elevMin = c.baseElevationRadEstimate +
-            c.hoodSignEstimate * (c.hoodSignEstimate >= 0 ? c.hoodMinJointRad
-                                                          : c.hoodMaxJointRad);
-        const double elevMax = c.baseElevationRadEstimate +
-            c.hoodSignEstimate * (c.hoodSignEstimate >= 0 ? c.hoodMaxJointRad
-                                                          : c.hoodMinJointRad);
+        const double elevLow = c.baseElevationRadEstimate +
+            c.hoodSignEstimate * c.hoodMinJointRad;
+        const double elevHigh = c.baseElevationRadEstimate +
+            c.hoodSignEstimate * c.hoodMaxJointRad;
+        const double elevMin = std::min(elevLow, elevHigh);
+        const double elevMax = std::max(elevLow, elevHigh);
 
         // Virtual-target iteration: aim point starts at the hub; each
         // pass corrects it by the simulated miss so SOTM lateral
@@ -150,11 +173,9 @@ namespace FRCBananaSim::Game::RobotLogic
         // assumed away.
         Vec3 aim = in.targetNwu;
         bool solved = false;
-        const bool stationary = std::hypot(in.chassisVelNwu.x, in.chassisVelNwu.y) < 0.05;
-        const double maxSearchSpeed = std::min(24.0, std::max(6.0, c.maxExitSpeedMps + 1.0));
-        constexpr int kElevSteps = 6;
-        int prevBestElevIdx = -1;
-        for (int iter = 0; iter < (stationary ? 2 : 3); ++iter)
+        const int maxLatIter =
+            (std::hypot(in.chassisVelNwu.x, in.chassisVelNwu.y) < 0.05) ? 1 : 3;
+        for (int iter = 0; iter < 3; ++iter)
         {
             const Vec3 toAim = Sub(aim, shooter);
             const double aimDist = std::hypot(toAim.x, toAim.y);
@@ -164,19 +185,24 @@ namespace FRCBananaSim::Game::RobotLogic
             struct Candidate
             {
                 bool ok = false;
-                int elevIdx = -1;
                 double speed = 0.0, elev = 0.0, entryDeg = 0.0, flightS = 0.0;
                 Vec3 groundVel, relVel;
                 double hoodJoint = 0.0, azimuthRel = 0.0;
             };
             Candidate best, fallback;
-            const int iStart = (iter > 0 && prevBestElevIdx >= 0) ? std::max(0, prevBestElevIdx - 1) : 0;
-            const int iEnd = (iter > 0 && prevBestElevIdx >= 0) ? std::min(kElevSteps, prevBestElevIdx + 1) : kElevSteps;
-            const int maxLatIter = stationary ? 1 : 3;
-            for (int i = iStart; i <= iEnd; ++i)
+            // Algebraic parabola launch angle for desired entry angle:
+            // tan(theta) = 2*dz/d + tan(entryAngle).
+            const double dzHub = aim.z - shooter.z;
+            const double targetEntryRad = c.targetEntryAngleDegEstimate * kPi / 180.0;
+            const double parabolaElev = Clamp(
+                std::atan2(2.0 * dzHub + aimDist * std::tan(targetEntryRad), aimDist),
+                elevMin, elevMax);
+            constexpr int kElevSteps = 14;
+            for (int i = 0; i <= kElevSteps + 1; ++i)
             {
-                const double elev = elevMin + (elevMax - elevMin) *
-                    static_cast<double>(i) / kElevSteps;
+                const double elev = (i <= kElevSteps)
+                    ? (elevMin + (elevMax - elevMin) * static_cast<double>(i) / kElevSteps)
+                    : parabolaElev;
                 double phi = std::atan2(dir.y, dir.x); // exit azimuth guess
                 Candidate cand;
                 bool candOk = false;
@@ -193,7 +219,7 @@ namespace FRCBananaSim::Game::RobotLogic
                         const Vec3 rv = relVelAt(speed);
                         const Vec3 gv = Add(rv, in.chassisVelNwu);
                         return IntegrateToPlaneWithDt(c, shooter, gv, rv, aim.z,
-                                                      0.008, crossPos, crossVel, flightS);
+                                                      0.01, crossPos, crossVel, flightS);
                     };
                     // Miss along the ground-velocity horizontal direction.
                     auto missAlong = [&](double speed, double& miss) {
@@ -208,23 +234,62 @@ namespace FRCBananaSim::Game::RobotLogic
                                 (crossPos.y - aim.y) * gv.y) / gh;
                         return true;
                     };
-                    double lo = 1.0, hi = maxSearchSpeed, missHi = 0.0;
-                    if (!missAlong(hi, missHi) || missHi < 0.0)
-                    { candOk = false; break; } // cannot reach
-                    double speed = hi;
-                    for (int b = 0; b < 15; ++b)
+                    double vEst = 10.0;
+                    double pEntryDeg = 0.0, pFlightS = 0.0;
+                    if (SolveParabola(shooter.z, aim.z, aimDist, elev,
+                                      c.gravityMps2, vEst, pEntryDeg, pFlightS))
                     {
-                        speed = 0.5 * (lo + hi);
+                        vEst = Clamp(vEst, 3.0, 20.0);
+                    }
+                    double lo = std::max(1.0, vEst * 0.65);
+                    double hi = std::min(24.0, vEst * 1.45 + 1.0);
+                    double missLo = -1.0, missHi = 0.0;
+                    if (!missAlong(lo, missLo)) missLo = -1.0;
+                    if (!missAlong(hi, missHi)) missHi = -1.0;
+                    while (missHi < 0.0 && hi < 24.0)
+                    {
+                        lo = hi; missLo = missHi;
+                        hi = std::min(24.0, hi * 1.35 + 1.0);
+                        if (!missAlong(hi, missHi)) missHi = -1.0;
+                    }
+                    if (missHi < 0.0)
+                    { candOk = false; break; } // cannot reach
+                    while (missLo > 0.0 && lo > 1.0)
+                    {
+                        hi = lo; missHi = missLo;
+                        lo = std::max(1.0, lo * 0.7);
+                        if (!missAlong(lo, missLo)) missLo = -1.0;
+                    }
+                    double speed = hi;
+                    int side = 0;
+                    for (int b = 0; b < 10; ++b)
+                    {
+                        const double denomM = missHi - missLo;
+                        speed = denomM > 1e-9
+                            ? hi - missHi * (hi - lo) / denomM
+                            : 0.5 * (lo + hi);
+                        speed = Clamp(speed, lo, hi);
                         double miss = 0.0;
                         if (!missAlong(speed, miss)) miss = -1.0;
-                        if (miss < 0.0) lo = speed; else hi = speed;
+                        if (std::abs(miss) < 0.005) break;
+                        if (miss < 0.0)
+                        {
+                            lo = speed; missLo = miss;
+                            if (side < 0) missHi *= 0.5;
+                            side = -1;
+                        }
+                        else
+                        {
+                            hi = speed; missHi = miss;
+                            if (side > 0) missLo *= 0.5;
+                            side = 1;
+                        }
+                        if (hi - lo < 0.003) { speed = 0.5 * (lo + hi); break; }
                     }
-                    speed = 0.5 * (lo + hi);
                     Vec3 crossPos, crossVel; double flightS = 0.0;
                     if (!shotAt(speed, crossPos, crossVel, flightS))
                     { candOk = false; break; }
                     cand.ok = true;
-                    cand.elevIdx = i;
                     cand.speed = speed;
                     cand.elev = elev;
                     cand.flightS = flightS;
@@ -245,9 +310,18 @@ namespace FRCBananaSim::Game::RobotLogic
                 if (!candOk || cand.speed > c.maxExitSpeedMps) continue;
                 if (!fallback.ok || cand.entryDeg > fallback.entryDeg)
                     fallback = cand;
-                if (cand.entryDeg >= c.minEntryAngleDegEstimate &&
-                    (!best.ok || cand.speed < best.speed))
-                    best = cand;
+                if (cand.entryDeg >= c.minEntryAngleDegEstimate)
+                {
+                    const double score =
+                        std::abs(cand.entryDeg - c.targetEntryAngleDegEstimate) +
+                        0.5 * cand.speed;
+                    const double bestScore = best.ok
+                        ? std::abs(best.entryDeg - c.targetEntryAngleDegEstimate) +
+                              0.5 * best.speed
+                        : 1e18;
+                    if (!best.ok || score < bestScore)
+                        best = cand;
+                }
             }
             const Candidate& chosen = best.ok ? best : fallback;
             if (!chosen.ok)
@@ -255,7 +329,6 @@ namespace FRCBananaSim::Game::RobotLogic
                 sol.reason = "no hood/flywheel solution at this range/speed";
                 return sol;
             }
-            prevBestElevIdx = chosen.elevIdx;
 
             sol.turretAzimuthRad = chosen.azimuthRel;
             sol.hoodJointRad = Clamp(chosen.hoodJoint,

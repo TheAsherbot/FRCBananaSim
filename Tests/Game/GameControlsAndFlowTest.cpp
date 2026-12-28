@@ -334,6 +334,17 @@ namespace FRCBananaSim::Tests
                 const double miss = std::hypot(crossPos.x - hub.x, crossPos.y - hub.y);
                 TEST_EXPECT_TRUE(ctx, miss < 0.02);
             }
+
+            // Distance sweep: flywheel velocity AND hood angle must both scale automatically with distance
+            {
+                RobotLogic::AutoAim::Input nearIn{ { 2.62, 4.10, 0.0 }, 0.0, { 0.0, 0.0, 0.0 }, hub, true };
+                RobotLogic::AutoAim::Input farIn{ { -0.88, 4.10, 0.0 }, 0.0, { 0.0, 0.0, 0.0 }, hub, true };
+                const auto solNear = aim.Solve(nearIn);
+                const auto solFar = aim.Solve(farIn);
+                TEST_EXPECT_TRUE(ctx, solNear.valid && solFar.valid);
+                TEST_EXPECT_TRUE(ctx, solFar.exitSpeedMps > solNear.exitSpeedMps + 1.5);
+                TEST_EXPECT_TRUE(ctx, solFar.hoodJointRad > solNear.hoodJointRad + 0.05);
+            }
         }
 
         // 6. End-to-end SimulationWorld: field-centric driving while rotated + Limelight/AutoAim + Shooter feeding
@@ -546,7 +557,7 @@ namespace FRCBananaSim::Tests
                     // Forward target (+38 deg) must be out of stops; facing -90 deg (Right) puts hub at +128 deg CCW (in range).
                     RobotLogic::Vec3 rimTarget = hub;
                     {
-                        double sx = 0.0, sy = 0.0, sz = 0.0;
+                        double sx = 0.0, sy = 0.0, topZ = 0.0;
                         int cnt = 0;
                         for (const auto& col : fm.colliders)
                         {
@@ -554,10 +565,12 @@ namespace FRCBananaSim::Tests
                             if (ln.find("hub") != std::string::npos && ln.find("rim") != std::string::npos &&
                                 std::hypot(col.centerM.x - hub.x, col.centerM.y - hub.y) <= 1.5)
                             {
-                                sx += col.centerM.x; sy += col.centerM.y; sz += col.centerM.z; ++cnt;
+                                sx += col.centerM.x; sy += col.centerM.y;
+                                topZ = std::max(topZ, col.centerM.z + col.halfExtentsM.z);
+                                ++cnt;
                             }
                         }
-                        if (cnt > 0) rimTarget = { sx / cnt, sy / cnt, sz / cnt };
+                        if (cnt > 0) rimTarget = { sx / cnt, sy / cnt, topZ };
                     }
                     hub = rimTarget;
                     autoAim.config.shooterOffsetRobotM_Estimate = { -0.227, 0.0, 0.55 };

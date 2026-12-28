@@ -22,14 +22,15 @@ namespace FRCBananaSim::Game::RobotLogic
             double flywheelDirectionSignEstimate = 1.0;
             // Feed roller surface speed + direction (same convention as
             // IntakeModule rollers). Estimates.
-            double feedSurfaceSpeedMpsEstimate = 3.0;
+            double feedSurfaceSpeedMpsEstimate = 4.0;
             double feedDirectionSignEstimate = 1.0;
+            double indexerSpeedScaleEstimate = 1.5;
             double atSpeedFraction = 0.72;   // start feeding at 72% speed so flywheel reaches full speed during feed transit
             double atSpeedOvershoot = 1.10;  // and not wildly over
             // Servo hood has no position feedback in the plant outputs;
-            // treat it as settled this long after the target stops
-            // moving. Estimate from a goBILDA torque servo's slew.
-            double hoodServoSettleS_Estimate = 0.25;
+            // slew an internal estimate toward the target instead of resetting
+            // a still-timer on every 25 Hz auto-aim update while driving.
+            double hoodServoSlewRadPerSecEstimate = 4.0;
             double hoodAtTargetTolRad = 0.02;
         };
         struct Command

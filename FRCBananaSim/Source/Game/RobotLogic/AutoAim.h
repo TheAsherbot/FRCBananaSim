@@ -42,9 +42,11 @@ namespace FRCBananaSim::Game::RobotLogic
             double spinFactorEstimate = 1.0;
             // Hood joint -> launch elevation mapping:
             // elevation = baseElevation + hoodSign * hoodJoint.
-            // Measured on Robot Comp 2 in Jolt: ~62-67 deg at hood 0.
-            double baseElevationRadEstimate = 62.0 * kPi / 180.0;
-            double hoodSignEstimate = 1.0;
+            // Derived from the sidecar hood arcs: Static_Hood and Moveing_Hood
+            // are arc_ramps starting at ~70 deg; opening the hood servo (0..15 deg)
+            // flattens the shot: elevation = 70 deg - hoodJoint (55..70 deg).
+            double baseElevationRadEstimate = 70.0 * kPi / 180.0;
+            double hoodSignEstimate = -1.0;
             double hoodMinJointRad = 0.0;
             double hoodMaxJointRad = 0.262;
             // Turret azimuth hard stops (robot-relative, from
@@ -55,8 +57,11 @@ namespace FRCBananaSim::Game::RobotLogic
             double maxExitSpeedMps = 18.0;  // flywheel capability estimate
             double minShotDistanceM = 1.0;  // closer = under the hub
             double maxShotDistanceM = 9.0;
-            // Prefer solutions entering the hub at least this steep.
+            // Prefer solutions entering the hub near targetEntryAngleDegEstimate
+            // (and at least minEntryAngleDegEstimate) so both hood angle and
+            // flywheel speed adapt smoothly with shot distance.
             double minEntryAngleDegEstimate = 35.0;
+            double targetEntryAngleDegEstimate = 50.0;
             // Shooter exit point in robot frame (NWU, x fwd, y left).
             // Estimate: turret center, ~0.55 m up. Not in the sidecar.
             Vec3 shooterOffsetRobotM_Estimate{ 0.0, 0.0, 0.55 };
