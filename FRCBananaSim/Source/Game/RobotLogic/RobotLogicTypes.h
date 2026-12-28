@@ -43,6 +43,7 @@ namespace FRCBananaSim::Game::RobotLogic
         double minJointRad = -kPi;   // joint hard stops from the plant
         double maxJointRad = kPi;
         double rollerRadiusM = 0.0;  // 0 = not a roller mechanism
+        double directionSign = 1.0;  // +1 or -1 per-roller CAD spin convention
         bool isServo = false;        // PWM servo instead of a CAN motor
         uint32_t pwmChannel = 0;
         double servoTravelDeg = 300.0;

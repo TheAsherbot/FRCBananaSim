@@ -548,14 +548,25 @@ namespace FRCBananaSim::Game
             }
             else if (role == "intake")
             {
-                if (Contains(cfg.name, "funnel") ||
-                    Contains(cfg.name, "basket"))
+                if (Contains(cfg.name, "funnel"))
                 {
+                    binding.directionSign = 1.0;
                     shooter.feedRollers.push_back(binding);
                     mechStatus += " feed:" + cfg.name;
                 }
+                else if (Contains(cfg.name, "basket"))
+                {
+                    // BottomBasket feeds toward the funnel (-X NWU) during both
+                    // intaking and shooting; negative spin pulls ball-tops backward.
+                    binding.directionSign = -1.0;
+                    intake.rollers.push_back(binding);
+                    shooter.feedRollers.push_back(binding);
+                    mechStatus += " intake+feed:" + cfg.name;
+                }
                 else
                 {
+                    // Rear intake counter-rotates relative to front intake to pull balls inward.
+                    binding.directionSign = Contains(cfg.name, "back") ? -1.0 : 1.0;
                     intake.rollers.push_back(binding);
                     mechStatus += " intake:" + cfg.name;
                 }
@@ -1086,9 +1097,9 @@ namespace FRCBananaSim::Game
                     holdTurretAzimuthRad = solution.turretAzimuthRad;
             }
 
-            // Shift = intake, E = lift, Space = aim + spin up + feed
-            // when every interlock is green.
-            intake.Apply(effective.intake && !effective.shoot,
+            // Run intake (FrontIntake/BackIntake/BottomBasket) whenever intake is held,
+            // and let shooter.Apply override shared feed/basket rollers while shooting.
+            intake.Apply(effective.intake,
                          effective.liftIntake && !effective.shoot,
                          slot->outputs, inputs);
             turret.Apply(holdTurretAzimuthRad, slot->outputs, inputs);

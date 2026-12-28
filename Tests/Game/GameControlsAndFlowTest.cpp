@@ -424,10 +424,22 @@ namespace FRCBananaSim::Tests
                         else if (role == "flywheel" && !shooter.flywheel.present) shooter.flywheel = b;
                         else if (role == "intake")
                         {
-                            if (lName.find("funnel") != std::string::npos || lName.find("basket") != std::string::npos)
+                            if (lName.find("funnel") != std::string::npos)
+                            {
+                                b.directionSign = 1.0;
                                 shooter.feedRollers.push_back(b);
-                            else
+                            }
+                            else if (lName.find("basket") != std::string::npos)
+                            {
+                                b.directionSign = -1.0;
                                 intake.rollers.push_back(b);
+                                shooter.feedRollers.push_back(b);
+                            }
+                            else
+                            {
+                                b.directionSign = (lName.find("back") != std::string::npos) ? -1.0 : 1.0;
+                                intake.rollers.push_back(b);
+                            }
                         }
                     }
                     if (shooter.hood.present && shooter.hood.hasLimits)
@@ -501,7 +513,7 @@ namespace FRCBananaSim::Tests
                             sol = autoAim.Solve(ai);
                             if (sol.valid) holdAz = sol.turretAzimuthRad;
                         }
-                        intake.Apply(act.intake && !act.shoot, act.liftIntake && !act.shoot, slot->outputs, inp);
+                        intake.Apply(act.intake, act.liftIntake && !act.shoot, slot->outputs, inp);
                         turret.Apply(holdAz, slot->outputs, inp);
                         RobotLogic::ShooterModule::Command sc;
                         sc.spinUp = act.shoot;
@@ -579,17 +591,31 @@ namespace FRCBananaSim::Tests
                     TEST_EXPECT_TRUE(ctx, shooter.GetStatus().hoodSettled);
                     TEST_EXPECT_TRUE(ctx, fedAtLeastOnce);
 
-                    // Turret pivot sits at -0.227 m in robot +X; at heading -90 deg (+X -> -Y field),
-                    // basket center is at y + 0.14 = 2.84 in field NWU:
-                    const glm::dvec3 bNwu(3.10, 2.70 + 0.14, 0.28);
-                    const auto bEng = Field::FieldCoords::WpiNwuToEngine(bNwu, fl, fw);
-                    auto ball = world.SpawnFreeGamePiece(glm::vec3(bEng), glm::vec3(0.0f));
+                    // Spawn one ball at front of BottomBasket (not under funnel) and verify intake -> basket -> funnel -> shot:
+                    const glm::dvec3 bBasketFrontNwu(3.10, 2.70 - 0.05, 0.25);
+                    auto ballBasket = world.SpawnFreeGamePiece(
+                        glm::vec3(Field::FieldCoords::WpiNwuToEngine(bBasketFrontNwu, fl, fw)), glm::vec3(0.0f));
+                    const glm::dvec3 bFloorNwu(3.10, 2.70 - 0.62, 0.0762);
+                    auto ballFloor = world.SpawnFreeGamePiece(
+                        glm::vec3(Field::FieldCoords::WpiNwuToEngine(bFloorNwu, fl, fw)), glm::vec3(0.0f));
+
+                    GameActions intakeAct;
+                    intakeAct.intake = true;
+                    for (int k = 0; k < 200; ++k) stepBot(intakeAct, 0.005);
+                    const auto pBasketAfterIntake = Field::FieldCoords::EngineToWpiNwu(
+                        glm::dvec3(Robot::LinkFrame::GetWorld(scene, ballBasket, &world.GetJoltContext()).position), fl, fw);
+                    const auto pFloorAfterIntake = Field::FieldCoords::EngineToWpiNwu(
+                        glm::dvec3(Robot::LinkFrame::GetWorld(scene, ballFloor, &world.GetJoltContext()).position), fl, fw);
+                    // Both balls must be pulled into the back (-Xrobot = +Yfield) of the basket during intake:
+                    TEST_EXPECT_TRUE(ctx, pFloorAfterIntake.y > 2.55 && pFloorAfterIntake.z > 0.18);
+                    TEST_EXPECT_TRUE(ctx, pBasketAfterIntake.y > 2.75);
+
                     glm::dvec3 exitVelNwu(0.0);
                     double maxZ = 0.0;
-                    for (int k = 0; k < 300; ++k)
+                    for (int k = 0; k < 400; ++k)
                     {
                         stepBot(shootAct, 0.005);
-                        const auto lw = Robot::LinkFrame::GetWorld(scene, ball, &world.GetJoltContext());
+                        const auto lw = Robot::LinkFrame::GetWorld(scene, ballBasket, &world.GetJoltContext());
                         const auto pNwu = Field::FieldCoords::EngineToWpiNwu(glm::dvec3(lw.position), fl, fw);
                         if (pNwu.z > maxZ) maxZ = pNwu.z;
                         if (pNwu.z > 0.72 && std::hypot(exitVelNwu.x, exitVelNwu.y) < 0.1)
