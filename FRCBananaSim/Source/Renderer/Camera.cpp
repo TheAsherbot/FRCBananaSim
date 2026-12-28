@@ -73,7 +73,7 @@ namespace FRCBananaSim::Renderer
         return;
 #else
         // Capture cursor while right mouse button is held down; release when not
-        bool isLookButtonDown = input.IsMouseButtonDown(GLFW_MOUSE_BUTTON_RIGHT);
+        bool isLookButtonDown = m_mouseLookEnabled && input.IsMouseButtonDown(GLFW_MOUSE_BUTTON_RIGHT);
         input.SetCursorCaptured(isLookButtonDown);
 
         // --- Mode toggle (Tab) using edge-triggered check from Input ---
@@ -116,13 +116,16 @@ namespace FRCBananaSim::Renderer
                     if (input.IsKeyDown(GLFW_KEY_LEFT_CONTROL)) orbitTarget -= glm::vec3(0.0f, 1.0f, 0.0f) * velocity;
                 }
 
-                orbitDistance -= static_cast<float>(scrollThisFrame) * zoomSpeed;
-                orbitDistance = std::clamp(orbitDistance, minOrbitDistance, maxOrbitDistance);
+                if (m_mouseLookEnabled)
+                {
+                    orbitDistance -= static_cast<float>(scrollThisFrame) * zoomSpeed;
+                    orbitDistance = std::clamp(orbitDistance, minOrbitDistance, maxOrbitDistance);
+                }
             }
         }
 
-        // Apply mouse-look only when the cursor is captured
-        if (input.IsCursorCaptured())
+        // Apply mouse-look only when enabled and cursor is captured
+        if (m_mouseLookEnabled && input.IsCursorCaptured())
         {
             double deltaX = input.MouseDeltaX();
             // Input delivers screen delta where downward is positive; invert for pitch

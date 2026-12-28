@@ -61,7 +61,7 @@ private:
         double radiusSq = 0.0;
         double halfHeight = 0.0;
         double halfX = 0.0, halfY = 0.0, halfZ = 0.0;
-        double boundMaxXY = 0.0, boundHalfZ = 0.0;
+        double boundMaxX = 0.0, boundMaxY = 0.0, boundHalfZ = 0.0;
         std::string robotLatchKey;
         bool Contains(const ScoringZone& z, const glm::dvec3& p) const;
     };

@@ -20,21 +20,25 @@ ScoringEngine::ScoringEngine(const FieldManifest& m) : manifest_(m) {
             const double r = z.radiusM > 0 ? z.radiusM : std::max(h.x, h.y);
             cz.radiusSq = r * r;
             cz.halfHeight = z.halfHeightM > 0 ? z.halfHeightM : h.z;
-            cz.boundMaxXY = r + 1e-12;
+            cz.boundMaxX = r + 1e-12;
+            cz.boundMaxY = r + 1e-12;
             cz.boundHalfZ = cz.halfHeight + 1e-12;
         } else if (z.shape == "Sphere") {
             cz.shape = CompiledZone::ShapeKind::Sphere;
             const double r = z.radiusM > 0 ? z.radiusM : h.x;
             cz.radiusSq = r * r;
-            cz.boundMaxXY = r + 1e-12;
+            cz.boundMaxX = r + 1e-12;
+            cz.boundMaxY = r + 1e-12;
             cz.boundHalfZ = r + 1e-12;
         } else if (z.shape == "Wedge" || z.shape == "Ramp") {
             cz.shape = CompiledZone::ShapeKind::Wedge;
-            cz.boundMaxXY = std::abs(cz.cosYaw) * h.x + std::abs(cz.sinYaw) * h.y + 1e-12;
+            cz.boundMaxX = std::abs(cz.cosYaw) * h.x + std::abs(cz.sinYaw) * h.y + 1e-12;
+            cz.boundMaxY = std::abs(cz.sinYaw) * h.x + std::abs(cz.cosYaw) * h.y + 1e-12;
             cz.boundHalfZ = h.z + 1e-12;
         } else {
             cz.shape = CompiledZone::ShapeKind::Box;
-            cz.boundMaxXY = std::abs(cz.cosYaw) * h.x + std::abs(cz.sinYaw) * h.y + 1e-12;
+            cz.boundMaxX = std::abs(cz.cosYaw) * h.x + std::abs(cz.sinYaw) * h.y + 1e-12;
+            cz.boundMaxY = std::abs(cz.sinYaw) * h.x + std::abs(cz.cosYaw) * h.y + 1e-12;
             cz.boundHalfZ = h.z + 1e-12;
         }
         if (z.type == "PieceEntersZone") {
@@ -57,7 +61,7 @@ bool ScoringEngine::CompiledZone::Contains(const ScoringZone& z, const glm::dvec
     if (std::abs(dz) > boundHalfZ) return false;
     const double dx = p.x - z.centerM.x;
     const double dy = p.y - z.centerM.y;
-    if (std::abs(dx) > boundMaxXY || std::abs(dy) > boundMaxXY) return false;
+    if (std::abs(dx) > boundMaxX || std::abs(dy) > boundMaxY) return false;
     if (shape == ShapeKind::Sphere) {
         return dx * dx + dy * dy + dz * dz <= radiusSq;
     }

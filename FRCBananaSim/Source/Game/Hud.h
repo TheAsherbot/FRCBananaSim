@@ -27,6 +27,9 @@ namespace FRCBananaSim::Game
 
     void DrawHud(const HudState& state);
 
+    // Subtle banner shown below the HUD only while the driver holds Shoot.
+    void DrawShootStatus(const std::string& status, bool ready);
+
     // Phase 2 debug readouts, kept out of the HUD. Off by default;
     // GameApp toggles it with F3.
     void DrawDebugOverlay(const std::vector<std::string>& lines);

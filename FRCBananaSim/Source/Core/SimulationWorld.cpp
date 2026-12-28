@@ -755,6 +755,36 @@ namespace FRCBananaSim::Core
         }
     }
 
+    bool SimulationWorld::SpawnManagedGamePiece(
+        const std::string& typeId,
+        const glm::dvec3& posWpiNWU,
+        const glm::dvec3& velWpiNWU)
+    {
+        if (!initialized_ || !pieceManager_)
+        {
+            return false;
+        }
+        auto& mp = pieceManager_->SpawnPiece(typeId, posWpiNWU);
+        mp.state.prevPos = posWpiNWU;
+        mp.state.pos = posWpiNWU;
+        const size_t idx = pieceManager_->Pieces().size() - 1;
+        ECS::Core::Entity e = SpawnManagedPieceEntity(mp, velWpiNWU);
+        while (managedPieceEntities_.size() < idx)
+        {
+            managedPieceEntities_.push_back(ECS::Core::invalidEntity);
+        }
+        if (managedPieceEntities_.size() == idx)
+        {
+            managedPieceEntities_.push_back(e);
+        }
+        else
+        {
+            managedPieceEntities_[idx] = e;
+        }
+        UpdateManagedPieceTrackerLayout();
+        return e != ECS::Core::invalidEntity;
+    }
+
     ECS::Core::Entity SimulationWorld::SpawnFreeGamePiece(
         const glm::vec3& posEngine,
         const glm::vec3& velEngine,
@@ -800,6 +830,27 @@ namespace FRCBananaSim::Core
         {
             destroyList(managedPieceEntities_);
         }
+        if (ballPhysicsMode_ == Physics::BallPhysicsMode::CustomSolverLevel3)
+        {
+            customBallSolver_.ActivateForScene(scene_, joltContext_);
+        }
+    }
+
+    void SimulationWorld::ClearFreeGamePieces()
+    {
+        for (ECS::Core::Entity e : freePieceEntities_)
+        {
+            if (e != ECS::Core::invalidEntity && scene_.IsEntityValid(e))
+            {
+                if (physicsSystem_)
+                {
+                    physicsSystem_->DestroyBody(e);
+                    physicsSystem_->UnregisterExternalEntities({ e });
+                }
+                scene_.DestroyEntity(e);
+            }
+        }
+        freePieceEntities_.clear();
         if (ballPhysicsMode_ == Physics::BallPhysicsMode::CustomSolverLevel3)
         {
             customBallSolver_.ActivateForScene(scene_, joltContext_);

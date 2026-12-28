@@ -761,11 +761,12 @@ namespace FRCBananaSim::Game
         };
 
         // GameCameras owns the renderer camera (orbit representation);
-        // keyboard/mouse camera control stays off so WASD/Tab/scroll
+        // keyboard/mouse camera control stays off so WASD/Tab/right-click/scroll
         // never fight the game cameras.
         auto& camera = renderer.GetCamera();
         camera.SetMode(Renderer::Camera::Mode::Orbit);
         camera.SetKeyboardMovementEnabled(false);
+        camera.SetMouseLookEnabled(false);
         GameCameras cameras;
         cameras.Configure(fieldManifest);
         cameras.Snap(robotEnginePos());
@@ -919,10 +920,28 @@ namespace FRCBananaSim::Game
                 world.TeleportRobot(0,
                     glm::dvec3(startPose.xM, startPose.yM, 0.002),
                     glm::radians(startPose.headingDeg), true);
-            // ResetFieldPieces only: ClearAllGamePieces destroys the
-            // managed piece entities and the reset cannot respawn
-            // them, which would delete every field ball on restart.
+            // ResetFieldPieces clears any previously spawned preloads / spawner pieces too:
             world.ResetFieldPieces();
+            {
+                const std::string preloadType = !fieldManifest.pieceTypes.empty()
+                    ? fieldManifest.pieceTypes[0].id : std::string("fuel");
+                const double hRad = glm::radians(startPose.headingDeg);
+                const double cH = std::cos(hRad), sH = std::sin(hRad);
+                static constexpr double kRowsX[3] = { -0.01, 0.125, 0.260 };
+                for (int r = 0; r < 3; ++r)
+                {
+                    const int cols = (r % 2 == 0) ? 3 : 2;
+                    for (int c = 0; c < cols; ++c)
+                    {
+                        const double lx = kRowsX[r];
+                        const double ly = (c - (cols - 1) * 0.5) * 0.156;
+                        world.SpawnManagedGamePiece(preloadType,
+                            glm::dvec3(startPose.xM + cH * lx - sH * ly,
+                                       startPose.yM + sH * lx + cH * ly,
+                                       0.248));
+                    }
+                }
+            }
             if (auto* matchCtl = world.GetMatchController())
             {
                 matchCtl->SetPostMatchSettleDuration(3.0);
@@ -1106,8 +1125,9 @@ namespace FRCBananaSim::Game
             RobotLogic::ShooterModule::Command shootCmd;
             shootCmd.spinUp = effective.shoot;
             shootCmd.feedRequested = effective.shoot;
-            shootCmd.turretOnTarget = solution.valid &&
-                solution.turretInRange && turret.GetStatus().onTarget;
+            // User override: if holding Shoot (Space / trigger), feed and fire
+            // whether the turret is aimed / in-range or not.
+            shootCmd.turretOnTarget = effective.shoot;
             // Spin up toward the solved speed; without a solution use a
             // mid-range estimate so the flywheel is ready when aim locks.
             shootCmd.targetExitSpeedMps = solution.valid
@@ -1402,12 +1422,58 @@ namespace FRCBananaSim::Game
             menuInfo.rebindingController = &rebindingController;
             menuInfo.settingsChanged = &settingsChanged;
 
+            std::string shootStatus;
+            bool shootReady = false;
+            if (state == State::Playing && actions.shoot)
+            {
+                if (!shooter.GetStatus().flywheelAtSpeed)
+                {
+                    shootStatus = "Spinning up flywheel...";
+                }
+                else if (!shooter.GetStatus().hoodSettled)
+                {
+                    shootStatus = "Adjusting hood...";
+                }
+                else if (!hasHub)
+                {
+                    shootStatus = "Firing (no hub target in pack)";
+                    shootReady = true;
+                }
+                else if (!estimate.valid)
+                {
+                    shootStatus = "Firing (no AprilTag lock)";
+                    shootReady = true;
+                }
+                else if (!solution.valid)
+                {
+                    shootStatus = "Firing (out of auto-aim range)";
+                    shootReady = true;
+                }
+                else if (!solution.turretInRange)
+                {
+                    shootStatus = "Firing (hub outside turret 90-270 deg)";
+                    shootReady = true;
+                }
+                else if (!turret.GetStatus().onTarget)
+                {
+                    shootStatus = "Firing (turret slewing)";
+                    shootReady = true;
+                }
+                else
+                {
+                    shootStatus = "Firing";
+                    shootReady = true;
+                }
+            }
+
             MenuResult desktopMenu;
             MenuResult vrMenu;
             auto drawGameUi = [&](MenuResult& outMenu)
             {
                 if (state == State::Playing || state == State::Countdown)
                     DrawHud(hudState);
+                if (state == State::Playing && !shootStatus.empty())
+                    DrawShootStatus(shootStatus, shootReady);
                 if (state == State::Countdown)
                     DrawCountdown(countdown.DisplaySeconds());
 

@@ -14,6 +14,7 @@
 #include "Game/RobotLogic/TurretModule.h"
 #include "Physics/Components/JointComponent.h"
 #include "Playground/RobotSession.h"
+#include "Renderer/Camera.h"
 #include "Renderer/Input.h"
 #include "Robot/LinkFrame.h"
 #include "Robot/Mechanisms/Components/ArmComponent.h"
@@ -518,7 +519,7 @@ namespace FRCBananaSim::Tests
                         RobotLogic::ShooterModule::Command sc;
                         sc.spinUp = act.shoot;
                         sc.feedRequested = act.shoot;
-                        sc.turretOnTarget = sol.valid && sol.turretInRange && turret.GetStatus().onTarget;
+                        sc.turretOnTarget = act.shoot;
                         sc.targetExitSpeedMps = sol.valid ? sol.exitSpeedMps : 8.0;
                         sc.targetHoodJointRad = sol.valid ? sol.hoodJointRad : 0.1;
                         shooter.Apply(sc, dt, slot->outputs, inp);
@@ -568,9 +569,15 @@ namespace FRCBananaSim::Tests
                     drive.Reset();
                     GameActions shootAct;
                     shootAct.shoot = true;
-                    for (int k = 0; k < 40; ++k) stepBot(shootAct, 0.005);
+                    bool fedInBlindSpot = false;
+                    for (int k = 0; k < 400; ++k) // 2.0s in blind spot
+                    {
+                        stepBot(shootAct, 0.005);
+                        if (shooter.GetStatus().feeding) fedInBlindSpot = true;
+                    }
                     TEST_EXPECT_TRUE(ctx, sol.valid);
                     TEST_EXPECT_FALSE(ctx, sol.turretInRange);
+                    TEST_EXPECT_TRUE(ctx, fedInBlindSpot);
 
                     // Now rotate robot -90 deg (heading = -pi/2) -> hub at (4.53, 3.84) is ~+128 deg CCW (inside [90, 270 deg]):
                     world.TeleportRobot(0, glm::dvec3(3.10, 2.70, 0.002), -0.5 * 3.14159265358979323846, false);
@@ -626,9 +633,78 @@ namespace FRCBananaSim::Tests
                     const double azErrDeg = std::abs(glm::degrees(RobotLogic::WrapPi(shotAzRad - wantAzRad)));
                     TEST_EXPECT_TRUE(ctx, maxZ > 1.3);
                     TEST_EXPECT_TRUE(ctx, azErrDeg < 10.0);
+
+                    // Probe 8 hex-packed managed preloads in the basket feeding from 0 RPM standstill + MatchController scoring:
+                    world.ResetFieldPieces();
+                    auto* mc = world.GetMatchController();
+                    TEST_EXPECT_TRUE(ctx, mc != nullptr);
+                    if (mc)
+                    {
+                        mc->ClearScore();
+                        mc->StartMatch();
+                    }
+                    const int scoreBefore = mc ? mc->Scoring().BlueScore() : 0;
+                    world.TeleportRobot(0, glm::dvec3(3.10, 2.70, 0.002), -0.5 * 3.14159265358979323846, false);
+                    limelight.Reset();
+                    shooter.Reset();
+                    drive.Reset();
+                    const double xRows[3] = { -0.01, 0.125, 0.260 };
+                    const double hYaw = -0.5 * 3.14159265358979323846;
+                    const double cH = std::cos(hYaw), sH = std::sin(hYaw);
+                    std::vector<Core::ECS::Core::Entity> preloads;
+                    for (int r = 0; r < 3; ++r)
+                    {
+                        const int cols = (r % 2 == 0) ? 3 : 2;
+                        for (int c = 0; c < cols; ++c)
+                        {
+                            const double lx = xRows[r];
+                            const double ly = (c - (cols - 1) * 0.5) * 0.156;
+                            const glm::dvec3 pNwu(3.10 + cH * lx - sH * ly, 2.70 + sH * lx + cH * ly, 0.248);
+                            const size_t beforeCnt = world.GetManagedPieceEntities().size();
+                            TEST_EXPECT_TRUE(ctx, world.SpawnManagedGamePiece("fuel", pNwu));
+                            if (world.GetManagedPieceEntities().size() > beforeCnt)
+                                preloads.push_back(world.GetManagedPieceEntities().back());
+                        }
+                    }
+                    TEST_EXPECT_TRUE(ctx, preloads.size() == 8);
+                    std::vector<double> maxZs(preloads.size(), 0.0);
+                    int feedingSteps = 0;
+                    for (int k = 0; k < 1400; ++k) // 7.0s
+                    {
+                        stepBot(shootAct, 0.005);
+                        if (shooter.GetStatus().feeding) ++feedingSteps;
+                        for (size_t idx = 0; idx < preloads.size(); ++idx)
+                        {
+                            const auto lw = Robot::LinkFrame::GetWorld(scene, preloads[idx], &world.GetJoltContext());
+                            const auto pNwu = Field::FieldCoords::EngineToWpiNwu(glm::dvec3(lw.position), fl, fw);
+                            if (pNwu.z > maxZs[idx]) maxZs[idx] = pNwu.z;
+                        }
+                    }
+                    int launched = 0;
+                    for (double z : maxZs) if (z > 1.2) ++launched;
+                    const int scoreAfter = mc ? mc->Scoring().BlueScore() : 0;
+                    TEST_EXPECT_TRUE(ctx, feedingSteps > 1000);
+                    TEST_EXPECT_TRUE(ctx, launched >= 6);
+                    TEST_EXPECT_TRUE(ctx, scoreAfter > scoreBefore);
                 }
                 world.Shutdown();
             }
+
+        // 7. Camera::SetMouseLookEnabled(false) keeps orbit angles fixed when ProcessInput runs
+        {
+            Renderer::Camera cam;
+            cam.SetMode(Renderer::Camera::Mode::Orbit);
+            cam.orbitTarget = { 1.0f, 0.5f, 2.0f };
+            cam.yawDegrees = 37.5f;
+            cam.pitchDegrees = -22.0f;
+            cam.orbitDistance = 4.2f;
+            cam.SetMouseLookEnabled(false);
+            Renderer::Input nullInput;
+            cam.ProcessInput(nullInput, 0.016f);
+            TEST_EXPECT_NEAR(ctx, cam.yawDegrees, 37.5, 1e-4);
+            TEST_EXPECT_NEAR(ctx, cam.pitchDegrees, -22.0, 1e-4);
+            TEST_EXPECT_NEAR(ctx, cam.orbitDistance, 4.2, 1e-4);
+        }
         }
     }
 }

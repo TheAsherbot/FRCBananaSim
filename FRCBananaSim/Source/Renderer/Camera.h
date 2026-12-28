@@ -69,6 +69,17 @@ namespace FRCBananaSim::Renderer
         bool IsKeyboardMovementEnabled() const { return m_keyboardMovementEnabled; }
 
         /**
+         * @brief Enables or disables right-click mouse-look and scroll-wheel zoom.
+         * @param enabled True to allow mouse camera control, false to lock to programmatic control.
+         */
+        void SetMouseLookEnabled(bool enabled) { m_mouseLookEnabled = enabled; }
+
+        /**
+         * @brief Checks if mouse camera control is enabled.
+         */
+        bool IsMouseLookEnabled() const { return m_mouseLookEnabled; }
+
+        /**
          * @brief Computes the 4x4 View matrix for coordinate transformation to camera space.
          * @return View matrix.
          */
@@ -106,6 +117,7 @@ namespace FRCBananaSim::Renderer
 
         Mode mode{ Mode::FreeFly };
         bool m_keyboardMovementEnabled{ true };
+        bool m_mouseLookEnabled{ true };
 
         double lastMouseX{ 0.0 };
         double lastMouseY{ 0.0 };

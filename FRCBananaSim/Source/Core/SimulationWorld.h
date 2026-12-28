@@ -153,6 +153,12 @@ namespace FRCBananaSim::Core
         /** Teleports a robot slot to a WPILib NWU pose, zeroes velocities, resets swerve/IMU, and releases captured pieces. */
         void TeleportRobot(uint32_t slotIndex, const glm::dvec3& posWpiNWU, double headingRad, bool rezeroGyro);
 
+        /** Spawns a managed game piece in WPILib NWU coords (evaluated by ScoringEngine, cleared by ResetFieldPieces). */
+        bool SpawnManagedGamePiece(
+            const std::string& typeId,
+            const glm::dvec3& posWpiNWU,
+            const glm::dvec3& velWpiNWU = glm::dvec3(0.0));
+
         /** Spawns a free game-piece ball in Engine coordinates and registers it with the shared PhysicsSystem. */
         ECS::Core::Entity SpawnFreeGamePiece(
             const glm::vec3& posEngine,
@@ -161,6 +167,9 @@ namespace FRCBananaSim::Core
 
         /** Destroys all free + managed game-piece entities and clears PieceManager if loaded. */
         void ClearAllGamePieces();
+
+        /** Destroys only free-spawned game pieces (preserving managed field pieces). */
+        void ClearFreeGamePieces();
 
         /** Respawns all PieceManager field pieces at their starting layout. */
         void ResetFieldPieces();
