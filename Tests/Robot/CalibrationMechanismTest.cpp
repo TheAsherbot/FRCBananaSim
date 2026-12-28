@@ -7,6 +7,7 @@
 #include "Robot/CalibrationMechanismTest.h"
 
 #include "Calibration/CalibrationMenuBuilder.h"
+#include "Calibration/CalibrationParameterRegistry.h"
 #include "Calibration/CalibrationRunArchive.h"
 #include "Calibration/LogBundleImporter.h"
 #include "Calibration/ReplayRunner.h"
@@ -22,12 +23,27 @@
 #include <functional>
 #include <iostream>
 #include <random>
+#include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace FRCBananaSim::Tests
 {
     namespace
     {
+
+        // MSVC debug asserts sigma > 0 for std::normal_distribution; zero /
+        // negative / non-finite noise means "no noise", not a crash.
+        struct SafeGaussian
+        {
+            double sigma;
+            std::normal_distribution<double> dist;
+            explicit SafeGaussian(double s)
+                : sigma((std::isfinite(s) && s > 0.0) ? s : 0.0)
+                , dist(0.0, sigma > 0.0 ? sigma : 1.0) {}
+            template <typename Rng> double operator()(Rng& rng) { return sigma > 0.0 ? dist(rng) : 0.0; }
+        };
+
         template <typename StateT, typename StepFn, typename ReadFn>
         Calibration::CalibrationLogBundle GenerateSyntheticMechBundle(
             Calibration::LogTestType testType,
@@ -49,8 +65,8 @@ namespace FRCBananaSim::Tests
             bundle.holdoutFraction = 0.25;
 
             std::mt19937 rng(seed);
-            std::normal_distribution<double> nPos(0.0, posNoiseSI);
-            std::normal_distribution<double> nVel(0.0, velNoiseSI);
+            SafeGaussian nPos(posNoiseSI);
+            SafeGaussian nVel(velNoiseSI);
 
             const int totalSamples = static_cast<int>(std::round(durationS / sampleDtS)) + 1;
             const int subSteps = std::max(1, static_cast<int>(std::round(sampleDtS / 0.001)));
@@ -532,8 +548,11 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_TRUE(ctx, backups.size() == 1 && backups[0].runFileCount == 1);
 
             size_t restoredCount = 0;
-            TEST_EXPECT_TRUE(ctx, Calibration::CalibrationRunArchive::RestoreBackupBatch(
-                                  tempRob, backups[0].timestampId, "", &restoredCount));
+            // Guard the index: a failed expectation above must report, not
+            // abort the whole test binary on a vector subscript assertion.
+            TEST_EXPECT_TRUE(ctx, !backups.empty() &&
+                                  Calibration::CalibrationRunArchive::RestoreBackupBatch(
+                                      tempRob, backups[0].timestampId, "", &restoredCount));
             TEST_EXPECT_TRUE(ctx, restoredCount == 1);
             TEST_EXPECT_TRUE(ctx, Calibration::CalibrationRunArchive::ListRuns(tempRob, "mechanisms.Shooter").size() == 1);
             TEST_EXPECT_TRUE(ctx, Calibration::CalibrationRunArchive::ListBackups(tempRob).size() == 1);
@@ -575,7 +594,31 @@ namespace FRCBananaSim::Tests
                 // pages, even though the sidecar may list cameras.
                 const auto pagesNoReg = Calibration::CalibrationMenuBuilder::BuildPages(man, side, mats);
                 for (const auto& p : pagesNoReg)
+                {
                     TEST_EXPECT_TRUE(ctx, p.kind != Calibration::CalibrationPageKind::CameraVision);
+                    // No AddIMU registration: no Sensor Noise page either,
+                    // even if the sidecar lists an IMU sensor.
+                    TEST_EXPECT_TRUE(ctx, p.kind != Calibration::CalibrationPageKind::SensorNoise);
+                }
+                // AddIMU registered: Sensor Noise page with sensors.<name> keys.
+                {
+                    const auto pagesImu = Calibration::CalibrationMenuBuilder::BuildPages(
+                        man, side, mats, false, {"pigeon"});
+                    int noisePages = 0;
+                    for (const auto& p : pagesImu)
+                    {
+                        if (p.kind != Calibration::CalibrationPageKind::SensorNoise) continue;
+                        ++noisePages;
+                        TEST_EXPECT_TRUE(ctx, p.overlaySubsystem == "sensors.pigeon");
+                        TEST_EXPECT_TRUE(ctx, !p.paramKeys.empty());
+                        for (const auto& k : p.paramKeys)
+                            TEST_EXPECT_TRUE(ctx, k.rfind("sensors.pigeon.", 0) == 0);
+                    }
+                    TEST_EXPECT_EQ(ctx, noisePages, 1);
+                    TEST_EXPECT_TRUE(ctx,
+                        Calibration::CalibrationParameterRegistry::ExtractSubsystemFromKey(
+                            "sensors.pigeon.gyroWhiteNoiseDensity") == "sensors.pigeon");
+                }
                 // Registered (limelight_report synced): Vision pages appear.
                 const auto pages = Calibration::CalibrationMenuBuilder::BuildPages(man, side, mats, true);
 
@@ -599,16 +642,24 @@ namespace FRCBananaSim::Tests
                             TEST_EXPECT_TRUE(ctx, pi >= 1 && pi <= 3);
                         }
                     }
-                    int expectedVision = 0;
+                    // Expected Vision titles derive from the sidecar camera
+                    // list (names are the robot owner's to rename, e.g.
+                    // limelight-side/limelight-main) -- never hardcode them.
+                    std::vector<std::string> expectedVisionTitles;
                     for (const auto& cam : side.cameras)
-                        if (!cam.name.empty() && cam.cameraKind != "driver_usb") ++expectedVision;
-                    TEST_EXPECT_EQ(ctx, visionCount, expectedVision);
-                    if (dirStr.find("Robot Comp 2") != std::string::npos)
+                        if (!cam.name.empty() && cam.cameraKind != "driver_usb")
+                            expectedVisionTitles.push_back("Vision: " + cam.name);
+                    TEST_EXPECT_EQ(ctx, visionCount,
+                                   static_cast<int>(expectedVisionTitles.size()));
+                    // Vision pages sit immediately after Electrical, in
+                    // sidecar camera order.
+                    TEST_EXPECT_TRUE(ctx, !pages.empty() &&
+                        pages[0].kind == Calibration::CalibrationPageKind::Electrical);
+                    for (size_t vi = 0; vi < expectedVisionTitles.size(); ++vi)
                     {
-                        TEST_EXPECT_EQ(ctx, visionCount, 2); // limelight + limelight_1
-                        TEST_EXPECT_TRUE(ctx, pages.size() > 2 &&
-                            pages[1].title == "Vision: limelight" &&
-                            pages[2].title == "Vision: limelight_1");
+                        TEST_EXPECT_TRUE(ctx, pages.size() > 1 + vi &&
+                            pages[1 + vi].kind == Calibration::CalibrationPageKind::CameraVision &&
+                            pages[1 + vi].title == expectedVisionTitles[vi]);
                     }
                 }
                 if (!side.swerve.modules.empty())

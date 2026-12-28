@@ -470,10 +470,13 @@ namespace FRCBananaSim::Renderer
             parsed.width = root["Resolution"][0].get<int>();
             parsed.height = root["Resolution"][1].get<int>();
         }
+        // Limelight .cal download / REST cal endpoints: RES_X / RES_Y.
+        if (root.contains("RES_X") && root["RES_X"].is_number()) parsed.width = root["RES_X"].get<int>();
+        if (root.contains("RES_Y") && root["RES_Y"].is_number()) parsed.height = root["RES_Y"].get<int>();
 
         std::vector<double> matVals;
         bool hasK = false;
-        for (const char* key : { "camera_matrix", "cameraMatrix", "cameraIntrinsics", "K", "intrinsics" })
+        for (const char* key : { "camera_matrix", "cameraMatrix", "cameraIntrinsics", "K", "intrinsics", "INTRINSICS_MATRIX" })
         {
             if (root.contains(key) && ExtractFlatNumberArray(root[key], matVals) && matVals.size() >= 9)
             {
@@ -501,7 +504,7 @@ namespace FRCBananaSim::Renderer
         }
 
         std::vector<double> distVals;
-        for (const char* key : { "distortion_coefficients", "distortionCoefficients", "distCoeffs", "distortion", "D" })
+        for (const char* key : { "distortion_coefficients", "distortionCoefficients", "distCoeffs", "distortion", "D", "DISTORTION_COEFFICIENTS" })
         {
             if (root.contains(key) && ExtractFlatNumberArray(root[key], distVals))
             {

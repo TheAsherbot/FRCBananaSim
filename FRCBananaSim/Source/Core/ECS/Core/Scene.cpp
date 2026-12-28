@@ -8,9 +8,19 @@
 #include "CORE/ECS/Components/HierarchyComponent.h"
 #include "Telemetry/TelemeteryViewer/TelemetryMacros.h"
 #include <algorithm>
+#include <atomic>
 
 namespace FRCBananaSim::Core::ECS::Core
 {
+    namespace detail
+    {
+        std::size_t NextComponentTypeId() noexcept
+        {
+            static std::atomic<std::size_t> nextId{ 0 };
+            return nextId.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+
     using Components::HierarchyComponent;
 
     // Defined here for the same reason as the destructor: the constructor can
@@ -89,7 +99,7 @@ namespace FRCBananaSim::Core::ECS::Core
             DestroyEntity(entities.back());
         }
         systems.clear();
-        storagesRaw.clear();
+        storages.clear();
     }
 
     const std::vector<Entity>& Scene::GetEntities() const
@@ -180,9 +190,12 @@ namespace FRCBananaSim::Core::ECS::Core
 
     void Scene::RemoveAllComponents(Entity entity)
     {
-        for (auto& [type, storage] : storagesRaw)
+        for (auto& storage : storages)
         {
-            storage->Remove(entity);
+            if (storage)
+            {
+                storage->Remove(entity);
+            }
         }
     }
 

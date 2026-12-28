@@ -25,6 +25,7 @@ PieceManager::PieceManager(const FieldManifest& m): manifest_(m){
         spawnerStates_[i].stock=
             m.pieceSpawners[i].startingStock;
     for(auto&t:m.pieceTypes) configs_[t.id]=ResolvePieceConfig(t);
+    if(!m.spawnPiecesOnLoad){ startingPieceCount_=0; return; }
     for(auto&s:m.pieceSpawns) SpawnPiece(s.typeId,s.positionM);
     // Persistent spawn grids expand to pieces at load.
     for(auto&g:m.spawnGrids)
@@ -56,6 +57,7 @@ int PieceManager::ActualCount(const std::string& typeId) const {
     int n=0; for(auto&p:pieces_) if(p.typeId==typeId) ++n; return n;
 }
 std::vector<std::string> PieceManager::CountMismatchWarnings() const {
+    if(!manifest_.spawnPiecesOnLoad) return {};
     // Against actual managed pieces (count-only types were laid out
     // in the constructor, so they no longer mismatch).
     std::vector<std::string> out;

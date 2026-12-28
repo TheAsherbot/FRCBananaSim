@@ -70,7 +70,9 @@ bool IblEnvironment::Initialize(ShaderLibrary& shaders)
 {
     Shutdown();
 
+#if !FRCBANANASIM_USE_GLES
     glEnable(GL_TEXTURE_CUBE_MAP_SEAMLESS);
+#endif
 
     glGenFramebuffers(1, &captureFbo_);
     glGenRenderbuffers(1, &captureRbo_);
@@ -425,10 +427,11 @@ void IblEnvironment::RenderSkybox(const glm::mat4& view, const glm::mat4& proj, 
     glDepthMask(GL_FALSE);
     glDisable(GL_CULL_FACE);
 
+    const auto& loc = shaders.GetCommonUniformLocs();
     glUseProgram(prog);
-    glUniformMatrix4fv(glGetUniformLocation(prog, "uRotViewProj"), 1, GL_FALSE, glm::value_ptr(rotViewProj));
-    glUniform1f(glGetUniformLocation(prog, "uExposure"), std::max(ibl.backdropExposure, 0.05f));
-    glUniform1i(glGetUniformLocation(prog, "uEnvMap"), 0);
+    glUniformMatrix4fv(loc.skyboxRotViewProj, 1, GL_FALSE, glm::value_ptr(rotViewProj));
+    glUniform1f(loc.skyboxExposure, std::max(ibl.backdropExposure, 0.05f));
+    glUniform1i(loc.skyboxEnvMap, 0);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_CUBE_MAP, envCubemap_);
 
@@ -459,11 +462,12 @@ void IblEnvironment::RenderSkyboxWithVelocity(
     glDepthMask(GL_FALSE);
     glDisable(GL_CULL_FACE);
 
+    const auto& loc = shaders.GetCommonUniformLocs();
     glUseProgram(prog);
-    glUniformMatrix4fv(glGetUniformLocation(prog, "uRotViewProj"), 1, GL_FALSE, glm::value_ptr(rotViewProj));
-    glUniformMatrix4fv(glGetUniformLocation(prog, "uPrevRotViewProj"), 1, GL_FALSE, glm::value_ptr(prevRotViewProj));
-    glUniform1f(glGetUniformLocation(prog, "uExposure"), std::max(ibl.backdropExposure, 0.05f));
-    glUniform1i(glGetUniformLocation(prog, "uEnvMap"), 0);
+    glUniformMatrix4fv(loc.skyboxVelRotViewProj, 1, GL_FALSE, glm::value_ptr(rotViewProj));
+    glUniformMatrix4fv(loc.skyboxVelPrevRotViewProj, 1, GL_FALSE, glm::value_ptr(prevRotViewProj));
+    glUniform1f(loc.skyboxVelExposure, std::max(ibl.backdropExposure, 0.05f));
+    glUniform1i(loc.skyboxVelEnvMap, 0);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_CUBE_MAP, envCubemap_);
 

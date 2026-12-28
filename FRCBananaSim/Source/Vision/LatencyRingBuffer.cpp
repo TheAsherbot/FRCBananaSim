@@ -44,7 +44,7 @@ namespace FRCBananaSim::Vision
         }
 
         double jitterMs = 0.0;
-        if (cfg.latencyJitterMs > 0.0)
+        if (std::isfinite(cfg.latencyJitterMs) && cfg.latencyJitterMs > 0.0)
         {
             std::normal_distribution<double> gauss(0.0, 0.5 * cfg.latencyJitterMs);
             jitterMs = std::clamp(gauss(rng), -cfg.latencyJitterMs, cfg.latencyJitterMs);

@@ -216,6 +216,27 @@ int main(int argc, char* argv[])
         }
     }
 
+    // Parse optional CLI launch arguments (--folder, --robot, --manifest, --sidecar, --no-swerve)
+    std::string cliFolderArg;
+    std::string cliManifestArg;
+    std::string cliSidecarArg;
+    bool cliNoSwerve = false;
+    for (int i = 1; i < argc; ++i)
+    {
+        const std::string arg = argv[i] ? argv[i] : "";
+        auto nextVal = [&](std::string& out) {
+            if (i + 1 < argc && argv[i + 1]) out = argv[++i];
+        };
+        if (arg == "--folder" || arg == "--robot") nextVal(cliFolderArg);
+        else if (arg.rfind("--folder=", 0) == 0) cliFolderArg = arg.substr(9);
+        else if (arg.rfind("--robot=", 0) == 0) cliFolderArg = arg.substr(8);
+        else if (arg == "--manifest") nextVal(cliManifestArg);
+        else if (arg.rfind("--manifest=", 0) == 0) cliManifestArg = arg.substr(11);
+        else if (arg == "--sidecar") nextVal(cliSidecarArg);
+        else if (arg.rfind("--sidecar=", 0) == 0) cliSidecarArg = arg.substr(10);
+        else if (arg == "--no-swerve") cliNoSwerve = true;
+    }
+
     // Load recent robots history (persisted in configurator_settings.json)
     std::vector<std::string> recentRobots = ConfiguratorState::GetRecentRobots();
 
@@ -279,8 +300,24 @@ int main(int argc, char* argv[])
         }
     };
 
-    // Auto-load initial robot if available (without re-ordering recents on passive startup)
-    if (!initialRobotPath.empty())
+    // Auto-load CLI target or initial robot if available (without re-ordering recents on passive startup)
+    if (!cliFolderArg.empty())
+    {
+        openRobot(ConfiguratorState::ResolveRobotPath(cliFolderArg), true);
+        if (cliNoSwerve && state.isCadLoaded && !state.isSidecarLoaded && !state.sidecarLoadFailed)
+        {
+            state.AutoGenerateStarterSidecar(false);
+        }
+    }
+    else if (!cliManifestArg.empty())
+    {
+        if (state.LoadManifest(cliManifestArg))
+        {
+            if (!cliSidecarArg.empty()) state.LoadSidecar(cliSidecarArg);
+            else if (cliNoSwerve) state.AutoGenerateStarterSidecar(false);
+        }
+    }
+    else if (!initialRobotPath.empty())
     {
         openRobot(initialRobotPath, false);
     }
@@ -462,7 +499,12 @@ int main(int argc, char* argv[])
         ImGui::SameLine();
         if (ImGui::Button("Auto-Generate Starter"))
         {
-            if (requestDestructive("autogenerate")) state.AutoGenerateStarterSidecar();
+            if (requestDestructive("autogenerate")) state.AutoGenerateStarterSidecar(true);
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Auto-Generate Mech-Only"))
+        {
+            if (requestDestructive("autogenerate_mech_only")) state.AutoGenerateStarterSidecar(false);
         }
         ImGui::SameLine();
         if (ImGui::Button(state.IsSidecarDirty() ? "Save sidecar.json *" : "Save sidecar.json"))
@@ -505,7 +547,8 @@ int main(int argc, char* argv[])
                 pendingOpenPath.clear();
                 ImGui::CloseCurrentPopup();
                 if (action == "clear") state.Clear();
-                else if (action == "autogenerate") state.AutoGenerateStarterSidecar();
+                else if (action == "autogenerate") state.AutoGenerateStarterSidecar(true);
+                else if (action == "autogenerate_mech_only") state.AutoGenerateStarterSidecar(false);
                 else if (action == "open") openRobotImpl(openPath, true);
                 else if (action == "close") glfwSetWindowShouldClose(window, GLFW_TRUE);
             }

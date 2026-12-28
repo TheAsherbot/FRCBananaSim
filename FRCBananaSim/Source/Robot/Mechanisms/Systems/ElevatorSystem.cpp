@@ -33,14 +33,35 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
             return;
         }
 
-        for (auto entity : scene.Query<ElevatorComponent>())
+        if (!ownedEntities_.empty())
         {
-            if (!ownedEntities.empty() && !ownedEntities.contains(entity)) continue;
-            if (auto* elevator = scene.GetComponent<ElevatorComponent>(entity))
+            if (cacheDirty_)
             {
-                UpdateElevator(*elevator, dt);
+                cachedElevators_.clear();
+                for (auto e : ownedEntities_)
+                {
+                    if (scene.GetComponent<ElevatorComponent>(e))
+                    {
+                        cachedElevators_.push_back(e);
+                    }
+                }
+                cacheDirty_ = false;
             }
+            for (auto e : cachedElevators_)
+            {
+                if (auto* elevator = scene.GetComponent<ElevatorComponent>(e))
+                {
+                    UpdateElevator(*elevator, dt);
+                }
+            }
+            return;
         }
+
+        scene.Each<ElevatorComponent>([&](Core::ECS::Core::Entity entity, ElevatorComponent& elevator)
+        {
+            if (!IsEntityOwned(entity)) return;
+            UpdateElevator(elevator, dt);
+        });
     }
 
     void ElevatorSystem::UpdateElevator(ElevatorComponent& elevator, double dt)

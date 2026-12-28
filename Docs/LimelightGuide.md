@@ -422,3 +422,13 @@ orientation every loop if you consume MT2.
   `< 3 cm` MT2) are provisional aims pending comparison against real Limelight
   bench/field recordings; genuine single-tag `IPPE-Square` flips, motion-blur
   dropouts, and arena glare blowouts occur naturally from rendered pixels.
+- **Vision pipeline modes (Main, Camera & Vision Studio):** **Fast** uses the
+  analytical solve, **Hybrid** raycasts AprilTag occlusion and then solves
+  analytically, and **VisionOnly** is the full pixel-only pipeline described
+  above (the only mode that runs the real detector; headless VisionOnly fails
+  closed rather than silently falling back). **Threading** is selectable next
+  to it: **Multithreaded** (default) runs detection on a background worker so
+  the main thread never blocks on it, while **MainThreadOnly** submits the GPU
+  render asynchronously and collects pixels without blocking, but detection
+  itself runs on the main thread and will cost frame time with cameras on.
+  Leave Multithreaded on unless you specifically need zero worker threads.

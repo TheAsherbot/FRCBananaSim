@@ -9,7 +9,7 @@
 #include "Renderer/RenderSettings.h"
 #include "Renderer/ShaderLibrary.h"
 
-#include <glad/glad.h>
+#include "Renderer/GlApi.h"
 #include <glm/mat4x4.hpp>
 
 #include <cstdint>

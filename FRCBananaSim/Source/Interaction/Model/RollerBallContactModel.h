@@ -22,6 +22,7 @@ namespace FRCBananaSim::Interaction::Model
     {
         double radiusM = 0.0508;              ///< Outer roller radius (m).
         double lengthM = 0.3000;              ///< Roller axial length (m).
+        double coreRadiusM = 0.0;             ///< Solid inner hub radius (m) for compliant rollers (0 = auto).
         double complianceK = 0.0;             ///< Roller surface stiffness (N/m^1.5). 0 or <= 0 indicates rigid wheel (inf stiffness).
         double restitutionE = 0.30;           ///< Roller material restitution coefficient (0.0 to 1.0).
         double frictionMu = 0.70;             ///< Roller surface friction coefficient.
@@ -184,6 +185,68 @@ namespace FRCBananaSim::Interaction::Model
             const BallSpec& ball,
             const RollerKinematics& rollerKin,
             const BallKinematics& ballKin);
+
+        /**
+         * @struct PreparedRollerBall
+         * @brief Roller+ball invariant terms hoisted outside high-frequency substeps.
+         */
+        struct PreparedRollerBall
+        {
+            glm::dvec3 uAxis{ 1.0, 0.0, 0.0 };
+            double halfL = 0.15;
+            double rollerRadiusM = 0.0508;
+            double ballRadiusM = 0.0800;
+            double rSum = 0.1308;
+            double kEff = 35000.0;
+            double eEff = 0.30;
+            double alphaPrefactor = 1.05; // 1.5 * (1 - eEff)
+            double muEff = 0.65;
+            bool isRigidWheel = true;
+            double deltaDensifyM = 0.028; // Elastic foam limit before cell collapse densification
+            double densifySpanM = 0.020;  // Remaining compressible thickness before rigid core lockup
+
+            void SetRollerRadius(double newRadiusM)
+            {
+                rollerRadiusM = newRadiusM;
+                rSum = newRadiusM + ballRadiusM;
+            }
+        };
+
+        /**
+         * @brief Smooth C1 foam-densification / solid-core barrier force beyond the elastic foam regime.
+         * Returns 0 for delta <= deltaDensifyM (preserving pure Hunt-Crossley in normal nip squeeze),
+         * and rises smoothly as foam cells collapse toward the impenetrable roller core.
+         */
+        static double CalculateCoreDensificationForce(
+            double penetrationM,
+            double deltaDensifyM,
+            double densifySpanM,
+            double effectiveK,
+            double dampingTerm);
+
+        /** Precompute invariant stiffness, friction, restitution, and geometry terms once per pair. */
+        static PreparedRollerBall PrepareRollerBall(
+            const RollerSpec& roller,
+            const BallSpec& ball,
+            const glm::dvec3& unitAxis);
+
+        /** Evaluate one substep directly in double precision using precomputed pair invariants. */
+        static bool EvaluateContactPrepared(
+            const PreparedRollerBall& prep,
+            const glm::dvec3& rollerCenter,
+            const glm::dvec3& rollerLinVel,
+            double rollerOmegaRadS,
+            const glm::dvec3& ballPos,
+            const glm::dvec3& ballLinVel,
+            const glm::dvec3& ballAngVel,
+            double& outPenetrationM,
+            double& outNormalForceN,
+            double& outTractionForceN,
+            double& outSlipPowerW,
+            double& outLoadTorqueNm,
+            glm::dvec3& outContactPoint,
+            glm::dvec3& outForceOnBall,
+            glm::dvec3& outTorqueOnBall);
 
         /**
          * @brief Evaluates 3D compliant contact between a cylindrical roller and a planar disk/torus (e.g. 2024 Note).

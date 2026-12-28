@@ -293,6 +293,14 @@ namespace FRCBananaSim::Robot::Schema
                         m["flywheelInertia_kgm2"] = mech.flywheelInertiaKgm2;
                         m["rollerRadius_m"] = mech.rollerRadiusM;
                         m["rollerLength_m"] = mech.rollerLengthM;
+                        if (mech.maxDiameterExpansionM > 1e-6)
+                        {
+                            m["maxDiameterExpansion_m"] = mech.maxDiameterExpansionM;
+                        }
+                        if (mech.expansionRefRpm > 1e-3)
+                        {
+                            m["expansionRefRpm"] = mech.expansionRefRpm;
+                        }
                         m["spinAxis"] = { mech.spinAxis.x, mech.spinAxis.y, mech.spinAxis.z };
                         if (!mech.visualLink.empty())
                         {
@@ -547,18 +555,15 @@ namespace FRCBananaSim::Robot::Schema
 
                 if (sensor.type.find("imu") != std::string::npos)
                 {
-                    if (sensor.gyroNoiseStdDevRadS > 0.0)
-                    {
-                        s["gyroNoiseStdDev_rad_s"] = sensor.gyroNoiseStdDevRadS;
-                    }
-                    if (sensor.gyroBiasRandomWalkRadS2 > 0.0)
-                    {
-                        s["gyroBiasRandomWalk_rad_s2"] = sensor.gyroBiasRandomWalkRadS2;
-                    }
-                    if (sensor.accelNoiseStdDevMS2 > 0.0)
-                    {
-                        s["accelNoiseStdDev_m_s2"] = sensor.accelNoiseStdDevMS2;
-                    }
+                    auto put = [&](const char* k, double v){ if (v != 0.0) s[k] = v; };
+                    put("gyroWhiteNoiseDensity", sensor.gyroWhiteNoiseDensity);
+                    put("gyroBiasInstability", sensor.gyroBiasInstability);
+                    if (sensor.gyroBiasCorrelationTimeS != 300.0) s["gyroBiasCorrelationTimeS"] = sensor.gyroBiasCorrelationTimeS;
+                    put("gyroInitialBiasStdDev", sensor.gyroInitialBiasStdDev);
+                    put("gyroScaleFactorErrorPpm", sensor.gyroScaleFactorErrorPpm);
+                    put("accelWhiteNoiseDensity", sensor.accelWhiteNoiseDensity);
+                    put("accelBiasStdDev", sensor.accelBiasStdDev);
+                    put("accelScaleFactorErrorPpm", sensor.accelScaleFactorErrorPpm);
                 }
 
                 if (sensor.type == "cancoder" || sensor.type == "rev_through_bore")
@@ -566,6 +571,8 @@ namespace FRCBananaSim::Robot::Schema
                     s["sensorToMechanismRatio"] = sensor.sensorToMechanismRatio;
                     s["cpr"] = sensor.cpr;
                     s["offset_rad"] = sensor.offsetRad;
+                    if (sensor.encoderPositionNoiseStdDevRot != 0.0) s["encoderPositionNoiseStdDevRot"] = sensor.encoderPositionNoiseStdDevRot;
+                    if (sensor.encoderVelocityNoiseStdDevRps != 0.0) s["encoderVelocityNoiseStdDevRps"] = sensor.encoderVelocityNoiseStdDevRps;
                 }
 
                 if (!sensor.customNumericParams.empty())
@@ -703,6 +710,18 @@ namespace FRCBananaSim::Robot::Schema
                 }
                 rJson["radius_m"] = r.radiusM;
                 rJson["length_m"] = r.lengthM;
+                if (r.maxDiameterExpansionM > 1e-6)
+                {
+                    rJson["maxDiameterExpansion_m"] = r.maxDiameterExpansionM;
+                }
+                if (r.expansionRefRpm > 1e-3)
+                {
+                    rJson["expansionRefRpm"] = r.expansionRefRpm;
+                }
+                if (r.coreRadiusM > 1e-6)
+                {
+                    rJson["coreRadius_m"] = r.coreRadiusM;
+                }
                 rJson["surface"] = r.surface;
                 rJson["rigid"] = r.rigid;
                 rJson["complianceK"] = r.complianceK;

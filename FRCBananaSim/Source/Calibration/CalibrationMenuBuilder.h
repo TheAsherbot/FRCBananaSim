@@ -31,7 +31,8 @@ namespace FRCBananaSim::Calibration
         Coupling,
         RollersFallback,
         Materials,
-        CameraVision
+        CameraVision,
+        SensorNoise
     };
 
     struct CalibrationPageDescriptor
@@ -53,6 +54,8 @@ namespace FRCBananaSim::Calibration
         /**
          * @brief Generates the ordered list of calibration pages from the loaded robot schema.
          */
+        // Sensor Noise pages likewise come only from AddIMU registration
+        // evidence (registeredImuNames), never from sidecar sensors alone.
         // Vision/Limelight pages are NOT generated from the sidecar alone:
         // they appear only when the season code actually registers
         // limelight calibration (the limelight_report test synced from the
@@ -61,7 +64,8 @@ namespace FRCBananaSim::Calibration
             const Robot::Schema::RobotManifest& manifest,
             const Robot::Schema::RobotSidecar& sidecar,
             const Robot::Schema::MaterialLibrary& materials,
-            bool includeVisionPages = false);
+            bool includeVisionPages = false,
+            const std::vector<std::string>& registeredImuNames = {});
 
         /**
          * @brief Returns unique material names referenced by manifest links/colliders and sidecar rollers/carpet.

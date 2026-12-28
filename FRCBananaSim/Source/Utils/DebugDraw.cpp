@@ -297,4 +297,12 @@ namespace FRCBananaSim::Utils
         AlwaysOnTopBuffer().clear();
         return result;
     }
+
+    void DebugDraw::SwapLines(DebugDrawData& out)
+    {
+        out.depthTestedLines.clear();
+        out.alwaysOnTopLines.clear();
+        out.depthTestedLines.swap(DepthTestedBuffer());
+        out.alwaysOnTopLines.swap(AlwaysOnTopBuffer());
+    }
 }

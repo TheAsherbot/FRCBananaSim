@@ -215,6 +215,17 @@ namespace FRCBananaSim::RobotIntegration
         double gyroYawRad = std::numeric_limits<double>::quiet_NaN();
     };
 
+    struct ImuSample
+    {
+        double gyroRateXRadS = std::numeric_limits<double>::quiet_NaN();
+        double gyroRateYRadS = std::numeric_limits<double>::quiet_NaN();
+        double gyroRateZRadS = std::numeric_limits<double>::quiet_NaN();
+        double accelXMps2 = std::numeric_limits<double>::quiet_NaN();
+        double accelYMps2 = std::numeric_limits<double>::quiet_NaN();
+        double accelZMps2 = std::numeric_limits<double>::quiet_NaN();
+        double yawRad = std::numeric_limits<double>::quiet_NaN();
+    };
+
     namespace detail
     {
         // ------------------------------------------------------------------
@@ -961,6 +972,18 @@ namespace FRCBananaSim::RobotIntegration
                          {{"vbat", "V"}, {"totalCurrent", "A"}});
         }
 
+        /// IMU channels for sensor-noise calibration (stationary Allan fit).
+        void AddIMU(std::string name, std::function<ImuSample()> fn)
+        {
+            Mechanism mech;
+            mech.name = std::move(name);
+            mech.kind = "imu";
+            mech.imuFn = std::move(fn);
+            AddMechanism(std::move(mech),
+                {{"gyroRateX","rad/s"},{"gyroRateY","rad/s"},{"gyroRateZ","rad/s"},
+                 {"accelX","m/s^2"},{"accelY","m/s^2"},{"accelZ","m/s^2"},{"yaw","rad"}});
+        }
+
         void AddSwerve(std::string name, std::function<SwerveSample()> fn,
                        SampleUnits units = SampleUnits::MechanismSI)
         {
@@ -1370,6 +1393,7 @@ namespace FRCBananaSim::RobotIntegration
             std::function<MechSample()> singleFn;
             std::function<std::array<MechSample, 2>()> pairFn;
             std::function<SwerveSample()> swerveFn;
+            std::function<ImuSample()> imuFn;
         };
 
         struct LimelightChannels
@@ -1481,7 +1505,7 @@ namespace FRCBananaSim::RobotIntegration
             {
                 return;
             }
-            const bool hasGetter = mech.kind == "battery" || mech.singleFn || mech.pairFn || mech.swerveFn;
+            const bool hasGetter = mech.kind == "battery" || mech.singleFn || mech.pairFn || mech.swerveFn || mech.imuFn;
             const bool duplicate = std::any_of(m_mechanisms.begin(), m_mechanisms.end(),
                                                [&](const Mechanism& m) { return m.name == mech.name; });
             if (mech.name.empty() || duplicate || !hasGetter)
@@ -1957,6 +1981,14 @@ namespace FRCBananaSim::RobotIntegration
                         {
                             values[base + 1] = static_cast<float>(mech.batteryCurrentFn());
                         }
+                    }
+                    else if (mech.imuFn)
+                    {
+                        const ImuSample imu = mech.imuFn();
+                        values[base+0]=float(imu.gyroRateXRadS); values[base+1]=float(imu.gyroRateYRadS);
+                        values[base+2]=float(imu.gyroRateZRadS); values[base+3]=float(imu.accelXMps2);
+                        values[base+4]=float(imu.accelYMps2); values[base+5]=float(imu.accelZMps2);
+                        values[base+6]=float(imu.yawRad);
                     }
                     else if (mech.singleFn)
                     {

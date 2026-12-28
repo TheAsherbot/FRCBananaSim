@@ -587,6 +587,8 @@ namespace FRCBananaSim::Robot::Schema
                 mech.drumRadiusM = mNode.value("drumRadius_m", 0.0);
                 mech.rollerRadiusM = mNode.value("rollerRadius_m", 0.0);
                 mech.rollerLengthM = mNode.value("rollerLength_m", 0.0);
+                mech.maxDiameterExpansionM = mNode.value("maxDiameterExpansion_m", 0.0);
+                mech.expansionRefRpm = mNode.value("expansionRefRpm", 0.0);
                 mech.flywheelInertiaKgm2 = mNode.value("flywheelInertia_kgm2", 0.0);
                 mech.spinAxis = ParseOptionalVec3(mNode, "spinAxis", glm::dvec3(0.0, 1.0, 0.0));
                 mech.visualLink = mNode.value("visualLink", "");
@@ -846,6 +848,16 @@ namespace FRCBananaSim::Robot::Schema
                 sensor.gyroNoiseStdDevRadS = sNode.value("gyroNoiseStdDev_rad_s", 0.0);
                 sensor.gyroBiasRandomWalkRadS2 = sNode.value("gyroBiasRandomWalk_rad_s2", 0.0);
                 sensor.accelNoiseStdDevMS2 = sNode.value("accelNoiseStdDev_m_s2", 0.0);
+                sensor.gyroWhiteNoiseDensity = sNode.value("gyroWhiteNoiseDensity", sensor.gyroNoiseStdDevRadS);
+                sensor.gyroBiasInstability = sNode.value("gyroBiasInstability", 0.0);
+                sensor.gyroBiasCorrelationTimeS = sNode.value("gyroBiasCorrelationTimeS", 300.0);
+                sensor.gyroInitialBiasStdDev = sNode.value("gyroInitialBiasStdDev", 0.0);
+                sensor.gyroScaleFactorErrorPpm = sNode.value("gyroScaleFactorErrorPpm", 0.0);
+                sensor.accelWhiteNoiseDensity = sNode.value("accelWhiteNoiseDensity", sensor.accelNoiseStdDevMS2);
+                sensor.accelBiasStdDev = sNode.value("accelBiasStdDev", 0.0);
+                sensor.accelScaleFactorErrorPpm = sNode.value("accelScaleFactorErrorPpm", 0.0);
+                sensor.encoderPositionNoiseStdDevRot = sNode.value("encoderPositionNoiseStdDevRot", 0.0);
+                sensor.encoderVelocityNoiseStdDevRps = sNode.value("encoderVelocityNoiseStdDevRps", 0.0);
                 sensor.sensorToMechanismRatio = sNode.value("sensorToMechanismRatio", 1.0);
                 sensor.cpr = sNode.value("cpr", 4096);
                 sensor.offsetRad = sNode.value("offset_rad", 0.0);
@@ -963,6 +975,9 @@ namespace FRCBananaSim::Robot::Schema
                 r.mountOffsetM = ParseOptionalVec3(rj, "mountOffset_m", r.centerLocalM);
                 r.radiusM = rj.value("radius_m", 0.0);
                 r.lengthM = rj.value("length_m", 0.0);
+                r.maxDiameterExpansionM = rj.value("maxDiameterExpansion_m", 0.0);
+                r.expansionRefRpm = rj.value("expansionRefRpm", 0.0);
+                r.coreRadiusM = rj.value("coreRadius_m", 0.0);
                 r.surface = rj.value("surface", "");
                 r.rigid = rj.value("rigid", false);
                 r.complianceK = rj.value("complianceK", 0.0);

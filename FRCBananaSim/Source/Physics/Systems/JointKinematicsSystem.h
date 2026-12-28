@@ -13,8 +13,12 @@
 #include "Core/ECS/Core/System.h"
 #include "Core/ECS/Core/Entity.h"
 
-#include <unordered_set>
+#include "Physics/Components/JointComponent.h"
+
+#include <cstdint>
 #include <vector>
+#include <glm/gtc/quaternion.hpp>
+#include <glm/vec3.hpp>
 
 namespace FRCBananaSim::Physics::Systems
 {
@@ -29,10 +33,58 @@ namespace FRCBananaSim::Physics::Systems
 
         void RegisterOwnedEntities(const std::vector<Core::ECS::Core::Entity>& entities)
         {
-            ownedEntities.insert(entities.begin(), entities.end());
+            Core::ECS::Core::Entity maxEntity = 0;
+            for (auto e : entities)
+            {
+                if (e > maxEntity) maxEntity = e;
+            }
+            if (maxEntity >= ownedMask_.size())
+            {
+                ownedMask_.resize(static_cast<std::size_t>(maxEntity) + 1, 0);
+            }
+            for (auto e : entities)
+            {
+                if (ownedMask_[e] == 0)
+                {
+                    ownedMask_[e] = 1;
+                    ownedEntities_.push_back(e);
+                }
+            }
+            topoCacheValid_ = false;
         }
 
     private:
-        std::unordered_set<Core::ECS::Core::Entity> ownedEntities;
+        bool IsEntityOwned(Core::ECS::Core::Entity entity) const
+        {
+            return ownedMask_.empty() || (entity < ownedMask_.size() && ownedMask_[entity] != 0);
+        }
+
+        struct PendingJoint
+        {
+            Core::ECS::Core::Entity jointEntity;
+            Components::JointComponent* joint;
+        };
+
+        struct OrderedJointEntry
+        {
+            Core::ECS::Core::Entity jointEntity = Core::ECS::Core::invalidEntity;
+            Core::ECS::Core::Entity childEntity = Core::ECS::Core::invalidEntity;
+            Core::ECS::Core::Entity parentEntity = Core::ECS::Core::invalidEntity;
+            glm::vec3 restParentRelChildPos{ 0.0f };
+            glm::quat restParentRelChildRot{ 1.0f, 0.0f, 0.0f, 0.0f };
+            glm::vec3 restLocalAnchor{ 0.0f };
+            glm::vec3 restLocalAxis{ 0.0f, 1.0f, 0.0f };
+        };
+
+        void BuildTopologicalCache();
+
+        std::vector<std::uint8_t> ownedMask_;
+        std::vector<Core::ECS::Core::Entity> ownedEntities_;
+        std::vector<PendingJoint> pendingScratch_;
+        std::vector<std::uint8_t> childMask_;
+        std::vector<std::uint8_t> resolvedMask_;
+        std::vector<OrderedJointEntry> orderedJoints_;
+        std::size_t cachedJointComponentCount_ = 0;
+        bool topoCacheValid_ = false;
     };
 }

@@ -70,5 +70,6 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
         JPH::RefConst<JPH::Shape> wheelShape;
         double cachedRadius = 0.0;
         double cachedWidth = 0.0;
+        mutable JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> collectorScratch_;
     };
 }

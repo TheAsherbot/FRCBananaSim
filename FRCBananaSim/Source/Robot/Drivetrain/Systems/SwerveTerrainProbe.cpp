@@ -6,13 +6,16 @@
 #include "Robot/Drivetrain/Systems/SwerveTerrainProbe.h"
 #include "Robot/Schema/RobotSchemaLoader.h"
 #include "Telemetry/TelemeteryViewer/TelemetryMacros.h"
+#include "Telemetry/SliceProfileStats.h"
 
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
 #include <Jolt/Physics/Collision/CastResult.h>
 #include <Jolt/Physics/Collision/NarrowPhaseQuery.h>
 #include <glm/geometric.hpp>
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <vector>
 
 namespace FRCBananaSim::Robot::Drivetrain::Systems
 {
@@ -120,23 +123,32 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
         settings.mMaxSeparationDistance = maxSeparationDistance;
         settings.mActiveEdgeMode = JPH::EActiveEdgeMode::CollideOnlyWithActive;
 
-        StaticBroadPhaseLayerFilter broadphaseFilter;
-        StaticObjectLayerFilter objectFilter;
-        JPH::IgnoreSingleBodyFilter bodyFilter(ignoredBodyID);
+        static const StaticBroadPhaseLayerFilter broadphaseFilter;
+        static const StaticObjectLayerFilter objectFilter;
+        static const JPH::BodyFilter defaultBodyFilter;
+        const JPH::IgnoreSingleBodyFilter ignoredBodyFilter(ignoredBodyID);
+        const JPH::BodyFilter& activeBodyFilter = ignoredBodyID.IsInvalid() ? defaultBodyFilter : static_cast<const JPH::BodyFilter&>(ignoredBodyFilter);
 
-        JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> collector;
+        auto& collector = collectorScratch_;
+        collector.Reset();
 
-        context.GetPhysicsSystem().GetNarrowPhaseQuery().CollideShape(
-            wheelShape.GetPtr(),
-            JPH::Vec3::sReplicate(1.0f),
-            queryTransform,
-            settings,
-            joltHubPos,
-            collector,
-            broadphaseFilter,
-            objectFilter,
-            bodyFilter
-        );
+        {
+            const bool prof = Telemetry::SliceProfiler::IsEnabled();
+            auto& profStats = Telemetry::SliceProfiler::Mutable();
+            if (prof) ++profStats.swerveTerrainProbeCalls;
+            Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.swerveTerrainProbeNs);
+            context.GetPhysicsSystem().GetNarrowPhaseQueryNoLock().CollideShape(
+                wheelShape.GetPtr(),
+                JPH::Vec3::sReplicate(1.0f),
+                queryTransform,
+                settings,
+                joltHubPos,
+                collector,
+                broadphaseFilter,
+                objectFilter,
+                activeBodyFilter
+            );
+        }
 
         if (!collector.mHits.empty())
         {
@@ -153,20 +165,34 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
                 return (len > 1e-5f) ? (normalNWU / len) : glm::vec3(0.0f, 0.0f, 1.0f);
             };
 
-            struct ContactHit { glm::vec3 normal; double depth; };
-            std::vector<ContactHit> positiveHits;
-            positiveHits.reserve(collector.mHits.size());
+            const size_t hitCount = collector.mHits.size();
+            std::array<glm::vec3, 16> stackNormals;
+            std::vector<glm::vec3> heapNormals;
+            if (hitCount > stackNormals.size())
+            {
+                heapNormals.resize(hitCount);
+            }
+            glm::vec3* hitNormals = (hitCount <= stackNormals.size()) ? stackNormals.data() : heapNormals.data();
+
             glm::vec3 weightedNormal(0.0f);
+            glm::vec3 firstPositiveNormal(0.0f, 0.0f, 1.0f);
+            bool hasPositive = false;
             double bestSepDepth = -1e9;
             glm::vec3 bestSepNormal(0.0f, 0.0f, 1.0f);
 
-            for (const auto& hit : collector.mHits)
+            for (size_t idx = 0; idx < hitCount; ++idx)
             {
+                const auto& hit = collector.mHits[idx];
                 const double depth = static_cast<double>(hit.mPenetrationDepth);
                 const glm::vec3 normalNWU = extractNormalNWU(hit);
+                hitNormals[idx] = normalNWU;
                 if (depth > 1e-6)
                 {
-                    positiveHits.push_back({normalNWU, depth});
+                    if (!hasPositive)
+                    {
+                        firstPositiveNormal = normalNWU;
+                        hasPositive = true;
+                    }
                     weightedNormal += static_cast<float>(depth) * normalNWU;
                 }
                 if (depth > bestSepDepth)
@@ -176,15 +202,19 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
                 }
             }
 
-            if (!positiveHits.empty())
+            if (hasPositive)
             {
                 float wLen = glm::length(weightedNormal);
-                glm::vec3 blendedNormal = (wLen > 1e-5f) ? (weightedNormal / wLen) : positiveHits.front().normal;
+                glm::vec3 blendedNormal = (wLen > 1e-5f) ? (weightedNormal / wLen) : firstPositiveNormal;
                 double effectiveDepth = 0.0;
-                for (const auto& ch : positiveHits)
+                for (size_t idx = 0; idx < hitCount; ++idx)
                 {
-                    double proj = ch.depth * std::max(0.0, static_cast<double>(glm::dot(ch.normal, blendedNormal)));
-                    effectiveDepth = std::max(effectiveDepth, proj);
+                    const double depth = static_cast<double>(collector.mHits[idx].mPenetrationDepth);
+                    if (depth > 1e-6)
+                    {
+                        double proj = depth * std::max(0.0, static_cast<double>(glm::dot(hitNormals[idx], blendedNormal)));
+                        effectiveDepth = std::max(effectiveDepth, proj);
+                    }
                 }
 
                 probe.surfaceNormal = blendedNormal;

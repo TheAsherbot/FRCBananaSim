@@ -99,6 +99,9 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
          */
         glm::vec2 UpdateFrictionAndState(double normalForce, const glm::vec2& slipVelocity,
             double deltaTime, TireContactState& inOutState) const;
+        glm::vec2 UpdateFrictionAndStateWithPrecomputed(double normalForce, double loadFactor,
+            const glm::vec2& slipVelocity, double deltaTime, TireContactState& inOutState,
+            double* outSlipSpeed = nullptr) const;
 
         /**
          * @brief Computes effective friction coefficient accounting for Stribeck slip velocity and normal load.
@@ -107,6 +110,13 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
          * @return Scalar friction coefficient mu.
          */
         double CalculateEffectiveFrictionCoefficient(double slipSpeed, double normalForce) const;
+        double ComputeLoadFactor(double normalForce) const;
+        double CalculateEffectiveFrictionWithLoadFactor(double slipSpeed, double loadFactor) const;
+        EffectiveTireStiffness CalculateEffectiveTangentialStiffnessWithMu(double normalForce, double muStatic,
+            double wheelAxleInertia, double driveElectricalDamping, double driveStallTorqueOffset,
+            double currentWheelSpin, const glm::vec2& bristleDeflection, double deltaTime) const;
+        EffectiveTireStiffness CalculateLockedTangentialStiffnessWithMu(double normalForce, double muStatic,
+            const glm::vec2& bristleDeflection, double deltaTime) const;
 
         /**
          * @brief Accessor for configured tire parameters.

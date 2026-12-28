@@ -50,6 +50,15 @@ namespace FRCBananaSim::Vision
             int quality,
             std::vector<uint8_t>& outJpeg);
 
+        /** Overload reusing caller-owned RGB scratch buffer to avoid heap allocation. */
+        static bool EncodeRgbaToJpeg(
+            int width,
+            int height,
+            const uint8_t* rgbaTopToBottom,
+            int quality,
+            std::vector<uint8_t>& outJpeg,
+            std::vector<uint8_t>& scratchRgb);
+
     private:
         struct CameraPortsContext;
         void AcceptLoop();

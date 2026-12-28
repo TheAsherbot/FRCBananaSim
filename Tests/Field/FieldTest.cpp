@@ -51,6 +51,15 @@ void RunFieldTest(TestContext& ctx){
     std::string path="Tests/Fixtures/Fields/SyntheticTestField/field.json";
     if(!std::filesystem::exists(path)) path="../Tests/Fixtures/Fields/SyntheticTestField/field.json";
     TEST_EXPECT_TRUE(ctx, LoadFieldManifest(path,m,err));
+    // spawnPiecesOnLoad defaults on; off = bare geometry, no pieces.
+    TEST_EXPECT_TRUE(ctx, m.spawnPiecesOnLoad);
+    { FieldManifest bare=m; bare.spawnPiecesOnLoad=false;
+      PieceManager pm(bare);
+      TEST_EXPECT_EQ(ctx,(int)pm.Pieces().size(),0);
+      TEST_EXPECT_TRUE(ctx, pm.CountMismatchWarnings().empty());
+      FieldManifest rt; std::string e2;
+      TEST_EXPECT_TRUE(ctx, ParseFieldManifest(SerializeFieldManifest(bare),rt,e2));
+      TEST_EXPECT_FALSE(ctx, rt.spawnPiecesOnLoad); }
     if(!err.empty()) std::cout<<"  err: "<<err<<"\n";
     auto eng=FieldCoords::WpiNwuToEngine({10,6,1},10,6);
     TEST_EXPECT_NEAR(ctx,eng.x,3.0,1e-9); TEST_EXPECT_NEAR(ctx,eng.y,1.0,1e-9);

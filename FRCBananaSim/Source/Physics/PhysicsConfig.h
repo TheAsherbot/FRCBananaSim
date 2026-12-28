@@ -25,7 +25,8 @@ namespace FRCBananaSim::Physics
         inline constexpr JPH::ObjectLayer GamePiece = 3; ///< Dynamic balls/game pieces.
         inline constexpr JPH::ObjectLayer Ground = 4;    ///< Static ground/carpet floor plane.
         inline constexpr JPH::ObjectLayer KinematicTracker = 5; ///< Non-colliding FK tracker bodies whose shapes live on chassis MutableCompoundShape.
-        inline constexpr JPH::ObjectLayer NumLayers = 6; ///< Total number of object layers.
+        inline constexpr JPH::ObjectLayer SetupRobot = 6; ///< Roster setup mode chassis: collides with Ground only (no robots/field/pieces) so start poses can overlap while configuring.
+        inline constexpr JPH::ObjectLayer NumLayers = 7; ///< Total number of object layers.
     }
 
     /**
@@ -49,13 +50,41 @@ namespace FRCBananaSim::Physics
         static constexpr double fixedDeltaTime = 1.0 / 200.0;           ///< 200 Hz (5 ms) simulation step.
         static constexpr float defaultLinearDamping = 0.0f;             ///< Zero artificial linear drag.
         static constexpr float defaultAngularDamping = 0.0f;            ///< Zero artificial rotational drag.
-        static constexpr uint32_t defaultVelocitySteps = 10;            ///< Solver velocity iterations.
-        static constexpr uint32_t defaultPositionSteps = 4;             ///< Solver position/relaxation iterations.
+        static constexpr uint32_t defaultVelocitySteps = 6;             ///< Solver velocity iterations.
+        static constexpr uint32_t defaultPositionSteps = 2;             ///< Solver position/relaxation iterations.
         static constexpr float defaultBaumgarte = 0.2f;                 ///< Constraint stabilization factor.
         static constexpr uint32_t maxBodies = 10240;                    ///< Maximum rigid bodies supported.
         static constexpr uint32_t numBodyMutexes = 0;                   ///< 0 lets Jolt determine mutex count.
         static constexpr uint32_t maxBodyPairs = 10240;                 ///< Broadphase overlapping pair capacity.
         static constexpr uint32_t maxContactConstraints = 10240;        ///< Narrowphase contact constraint capacity.
         static constexpr uint32_t tempAllocatorBytes = 16 * 1024 * 1024; ///< 16 MB per-thread temp allocation pool.
+    };
+
+    /**
+     * @enum BallPhysicsMode
+     * @brief Selectable ball simulation tier for Level 1 (Jolt) and Level 3 (Custom Sphere Solver).
+     */
+    enum class BallPhysicsMode : uint8_t
+    {
+        JoltLevel1 = 0,
+        CustomSolverLevel3 = 1
+    };
+
+    inline const char* ToString(BallPhysicsMode mode)
+    {
+        switch (mode)
+        {
+        case BallPhysicsMode::JoltLevel1: return "jolt";
+        case BallPhysicsMode::CustomSolverLevel3: return "custom";
+        default: return "unknown";
+        }
+    }
+
+    struct BallSolverStats
+    {
+        uint32_t totalBalls = 0;
+        uint32_t joltActiveBalls = 0;
+        uint32_t joltSleepingBalls = 0;
+        uint32_t customSolverBalls = 0;
     };
 }

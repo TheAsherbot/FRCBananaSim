@@ -5,6 +5,7 @@
 
 #include "Robot/Drivetrain/Systems/SwerveDriveSystem.h"
 #include "Robot/LinkFrame.h"
+#include "Robot/DeviceSlotMap.h"
 #include "Robot/Drivetrain/Components/SwerveChassisComponent.h"
 #include "Robot/Drivetrain/Components/SwerveModuleComponent.h"
 #include "Robot/Mechanisms/Components/CompositeMassComponent.h"
@@ -18,7 +19,9 @@
 #include "Utils/Log.h"
 
 #include <Jolt/Jolt.h>
+#include <Jolt/Physics/Body/Body.h>
 #include <Jolt/Physics/Body/BodyInterface.h>
+#include <Jolt/Physics/Body/BodyLockInterface.h>
 #include <algorithm>
 #include <cmath>
 
@@ -47,7 +50,10 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
 
     void SwerveDriveSystem::SetInputs(const SimInputs& inputs)
     {
-        currentInputs = inputs;
+        currentInputs.robotEnabled = inputs.robotEnabled;
+        std::copy_n(inputs.motorCommands.data(), Robot::DeviceSlotMap::SwerveMotorSlotCount(),
+            currentInputs.motorCommands.data());
+        currentInputs.pwmCommands = inputs.pwmCommands;
     }
 
     const SimOutputs& SwerveDriveSystem::GetOutputs() const
@@ -209,7 +215,19 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
         if (defaultProbe && chassisRb)
         {
             defaultProbe->SetIgnoredBody(chassisRb->bodyID);
+            lastIgnoredBodyID_ = chassisRb->bodyID;
         }
+
+        hasAnyModuleEntities_ = false;
+        for (uint32_t i = 0; i < 4; ++i)
+        {
+            if (chassisComp->moduleEntities[i] != invalidEntity)
+            {
+                hasAnyModuleEntities_ = true;
+                break;
+            }
+        }
+        moduleEntitiesChecked_ = true;
 
         isInitialized = true;
     }
@@ -244,6 +262,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
 
         auto* compMass = scene.GetComponent<Mechanisms::Components::CompositeMassComponent>(chassisEntity);
         const bool willStepJolt = (physicsDt < 0.0) || (physicsDt > 0.0);
+        const bool refreshTerrainProbe = !awaitingJoltStep;
 
         // 1. Ingest post-Jolt state ONCE per Jolt step and restore velocity offset: V = v_Jolt + Delta.
         // Across 1 kHz substeps while Jolt has not stepped yet (awaitingJoltStep == true),
@@ -252,16 +271,51 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
         {
             if (joltContext && joltContext->IsInitialized() && chassisRb && !chassisRb->bodyID.IsInvalid())
             {
-                if (defaultProbe)
+                if (defaultProbe && chassisRb->bodyID != lastIgnoredBodyID_)
                 {
                     defaultProbe->SetIgnoredBody(chassisRb->bodyID);
+                    lastIgnoredBodyID_ = chassisRb->bodyID;
                 }
 
-                LinkTransform linkPose = LinkFrame::GetWorld(scene, chassisEntity, joltContext);
-                glm::vec3 posEngine = linkPose.position;
-                glm::dquat rotEngine(linkPose.rotation.w, linkPose.rotation.x, linkPose.rotation.y, linkPose.rotation.z);
-                glm::vec3 linVelEngine = linkPose.linearVelocity;
-                glm::vec3 angVelEngine = linkPose.angularVelocity;
+                glm::vec3 posEngine{ 0.0f };
+                glm::quat rotEngineQuat{ 1.0f, 0.0f, 0.0f, 0.0f };
+                glm::vec3 linVelEngine{ 0.0f };
+                glm::vec3 angVelEngine{ 0.0f };
+
+                if (chassisRb->motionType == BodyMotionType::Kinematic ||
+                    chassisRb->motionType == BodyMotionType::Static)
+                {
+                    auto* wt = scene.GetComponent<WorldTransformComponent>(chassisEntity);
+                    posEngine = wt ? wt->worldPosition : chassisTransform->position;
+                    rotEngineQuat = wt ? wt->worldRotation : chassisTransform->rotation;
+                    linVelEngine = chassisRb->linearVelocity;
+                    angVelEngine = chassisRb->angularVelocity;
+                }
+                else
+                {
+                    const JPH::Body* body = joltContext->GetPhysicsSystem().GetBodyLockInterfaceNoLock().TryGetBody(chassisRb->bodyID);
+                    if (body && body->IsInBroadPhase())
+                    {
+                        const JPH::RVec3 jp = body->GetPosition();
+                        const JPH::Quat jq = body->GetRotation();
+                        const JPH::Vec3 jv = body->GetLinearVelocity();
+                        const JPH::Vec3 ja = body->GetAngularVelocity();
+                        posEngine = glm::vec3(
+                            static_cast<float>(jp.GetX()),
+                            static_cast<float>(jp.GetY()),
+                            static_cast<float>(jp.GetZ()));
+                        rotEngineQuat = glm::quat(jq.GetW(), jq.GetX(), jq.GetY(), jq.GetZ());
+                        linVelEngine = glm::vec3(jv.GetX(), jv.GetY(), jv.GetZ());
+                        angVelEngine = glm::vec3(ja.GetX(), ja.GetY(), ja.GetZ());
+                    }
+                    else
+                    {
+                        auto* wt = scene.GetComponent<WorldTransformComponent>(chassisEntity);
+                        posEngine = wt ? wt->worldPosition : chassisTransform->position;
+                        rotEngineQuat = wt ? wt->worldRotation : chassisTransform->rotation;
+                    }
+                }
+                glm::dquat rotEngine(rotEngineQuat.w, rotEngineQuat.x, rotEngineQuat.y, rotEngineQuat.z);
 
                 glm::vec3 posNWU = Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(posEngine);
                 glm::quat rotNWU = glm::quat(Schema::RobotSchemaLoader::ConvertEngineQuatToNWU(rotEngine));
@@ -298,7 +352,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
 
         // 2. Advance 6-DOF swerve plant at unified 1 kHz rate
         const uint32_t subSteps = std::max<uint32_t>(1, static_cast<uint32_t>(std::lround(dt * 1000.0)));
-        chassis->drivetrainModel->Step(dt, currentInputs, *activeTerrainProvider, subSteps);
+        chassis->drivetrainModel->Step(dt, currentInputs, *activeTerrainProvider, subSteps, refreshTerrainProbe);
 
         // 3 & 4. Compute outer-step midpoint velocity handoff and write to Jolt right before Jolt steps
         if (willStepJolt)
@@ -312,7 +366,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
 
             if (joltContext && joltContext->IsInitialized() && chassisRb && !chassisRb->bodyID.IsInvalid())
             {
-                JPH::BodyInterface& bodyInterface = joltContext->GetBodyInterface();
+                JPH::BodyInterface& bodyInterface = joltContext->GetPhysicsSystem().GetBodyInterfaceNoLock();
 
                 // Plant midpoint velocity is at the composite CG; Jolt
                 // SetLinearAndAngularVelocity expects the Jolt body COM
@@ -350,21 +404,37 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
 
 
         // Synchronize module telemetry
-        for (uint32_t i = 0; i < 4; ++i)
+        if (!moduleEntitiesChecked_)
         {
-            if (chassis->moduleEntities[i] != invalidEntity)
+            hasAnyModuleEntities_ = false;
+            for (uint32_t i = 0; i < 4; ++i)
             {
-                auto* mod = scene.GetComponent<SwerveModuleComponent>(chassis->moduleEntities[i]);
-                if (mod)
+                if (chassis->moduleEntities[i] != invalidEntity)
                 {
-                    const auto& modState = chassis->drivetrainModel->GetModule(i).GetState();
-                    mod->currentSteerAngle = modState.steerAngle;
-                    mod->currentSteerVelocity = modState.steerVelocity;
-                    mod->unwrappedSteerAngle = modState.unwrappedSteerAngle;
-                    mod->currentWheelPosition = modState.wheelPosition;
-                    mod->currentWheelVelocity = modState.wheelVelocity;
-                    mod->currentLinearVelocity = modState.wheelVelocity * mod->wheelRadius;
-                    mod->distanceTraveled = modState.wheelPosition * mod->wheelRadius;
+                    hasAnyModuleEntities_ = true;
+                    break;
+                }
+            }
+            moduleEntitiesChecked_ = true;
+        }
+        if (hasAnyModuleEntities_)
+        {
+            for (uint32_t i = 0; i < 4; ++i)
+            {
+                if (chassis->moduleEntities[i] != invalidEntity)
+                {
+                    auto* mod = scene.GetComponent<SwerveModuleComponent>(chassis->moduleEntities[i]);
+                    if (mod)
+                    {
+                        const auto& modState = chassis->drivetrainModel->GetModule(i).GetState();
+                        mod->currentSteerAngle = modState.steerAngle;
+                        mod->currentSteerVelocity = modState.steerVelocity;
+                        mod->unwrappedSteerAngle = modState.unwrappedSteerAngle;
+                        mod->currentWheelPosition = modState.wheelPosition;
+                        mod->currentWheelVelocity = modState.wheelVelocity;
+                        mod->currentLinearVelocity = modState.wheelVelocity * mod->wheelRadius;
+                        mod->distanceTraveled = modState.wheelPosition * mod->wheelRadius;
+                    }
                 }
             }
         }

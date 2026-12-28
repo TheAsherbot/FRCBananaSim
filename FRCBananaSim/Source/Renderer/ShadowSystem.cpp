@@ -284,9 +284,10 @@ void ShadowSystem::BlurVsmTexture2D(GLuint targetTex, GLuint scratchTex, int tex
     const int vw = static_cast<int>(rect.z * texW);
     const int vh = static_cast<int>(rect.w * texH);
 
+    const auto& u = shaders.GetCommonUniformLocs();
     glUseProgram(blurProg);
-    glUniform1i(glGetUniformLocation(blurProg, "uSourceTex"), 0);
-    glUniform4fv(glGetUniformLocation(blurProg, "uTileRect"), 1, glm::value_ptr(rect));
+    glUniform1i(u.vsmSourceTex, 0);
+    glUniform4fv(u.vsmTileRect, 1, glm::value_ptr(rect));
     glBindVertexArray(dummyQuadVao_);
     glDisable(GL_DEPTH_TEST);
 
@@ -297,8 +298,8 @@ void ShadowSystem::BlurVsmTexture2D(GLuint targetTex, GLuint scratchTex, int tex
     glDisable(GL_SCISSOR_TEST);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, targetTex);
-    glUniform2f(glGetUniformLocation(blurProg, "uTexelOffset"), 1.0f / static_cast<float>(texW), 0.0f);
-    glUniform4fv(glGetUniformLocation(blurProg, "uTileRect"), 1, glm::value_ptr(rect));
+    glUniform2f(u.vsmTexelOffset, 1.0f / static_cast<float>(texW), 0.0f);
+    glUniform4fv(u.vsmTileRect, 1, glm::value_ptr(rect));
     glDrawArrays(GL_TRIANGLES, 0, 3);
 
     // Pass 2: vertical scratch -> target tile
@@ -307,9 +308,9 @@ void ShadowSystem::BlurVsmTexture2D(GLuint targetTex, GLuint scratchTex, int tex
     glEnable(GL_SCISSOR_TEST);
     glScissor(vx, vy, vw, vh);
     glBindTexture(GL_TEXTURE_2D, scratchTex);
-    glUniform2f(glGetUniformLocation(blurProg, "uTexelOffset"), 0.0f, 1.0f / static_cast<float>(texH));
+    glUniform2f(u.vsmTexelOffset, 0.0f, 1.0f / static_cast<float>(texH));
     const glm::vec4 fullRect(0.0f, 0.0f, 1.0f, 1.0f);
-    glUniform4fv(glGetUniformLocation(blurProg, "uTileRect"), 1, glm::value_ptr(fullRect));
+    glUniform4fv(u.vsmTileRect, 1, glm::value_ptr(fullRect));
     glDrawArrays(GL_TRIANGLES, 0, 3);
 
     glDisable(GL_SCISSOR_TEST);
@@ -375,7 +376,8 @@ void ShadowSystem::RenderShadows(
             else
             {
                 glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
-                glDrawBuffer(GL_NONE);
+                GLenum noneBuf = GL_NONE;
+                glDrawBuffers(1, &noneBuf);
             }
 
             glViewport(0, 0, csmRes_, csmRes_);
@@ -445,7 +447,8 @@ void ShadowSystem::RenderShadows(
             else
             {
                 glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
-                glDrawBuffer(GL_NONE);
+                GLenum noneBuf = GL_NONE;
+                glDrawBuffers(1, &noneBuf);
             }
 
             glDisable(GL_SCISSOR_TEST);
@@ -514,7 +517,8 @@ void ShadowSystem::RenderShadows(
         };
 
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
-        glDrawBuffer(GL_NONE);
+        GLenum noneBuf = GL_NONE;
+        glDrawBuffers(1, &noneBuf);
         const GLuint progInst = shaders.GetShadowDepthProgram(true, false, true);
         const GLuint progStatic = shaders.GetShadowDepthProgram(false, false, true);
         const glm::mat4 faceProj = glm::perspective(glm::radians(90.0f), 1.0f, 0.25f, 36.0f);
@@ -549,7 +553,8 @@ void ShadowSystem::RenderShadows(
     }
 
     glDisable(GL_POLYGON_OFFSET_FILL);
-    glDrawBuffer(GL_COLOR_ATTACHMENT0);
+    GLenum colBuf = GL_COLOR_ATTACHMENT0;
+    glDrawBuffers(1, &colBuf);
     glBindFramebuffer(GL_FRAMEBUFFER, prevFbo);
     glViewport(prevViewport[0], prevViewport[1], prevViewport[2], prevViewport[3]);
 }

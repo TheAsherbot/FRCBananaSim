@@ -4,11 +4,29 @@
  */
 
 #include "Renderer/Input.h"
+#include "Renderer/GlApi.h"
+#if !FRCBANANASIM_USE_GLES
 #include <GLFW/glfw3.h>
+#endif
 #include <cstring>
 
 namespace FRCBananaSim::Renderer
 {
+#if FRCBANANASIM_USE_GLES
+    void Input::AttachWindow(GLFWwindow* w) { window = w; }
+    void Input::Update() {}
+    bool Input::IsKeyDown(int) const { return false; }
+    bool Input::WasKeyPressed(int) const { return false; }
+    bool Input::IsMouseButtonDown(int) const { return false; }
+    double Input::MouseX() const { return 0.0; }
+    double Input::MouseY() const { return 0.0; }
+    double Input::MouseDeltaX() const { return 0.0; }
+    double Input::MouseDeltaY() const { return 0.0; }
+    double Input::MouseScrollDeltaY() const { return 0.0; }
+    void Input::SetCursorCaptured(bool c) { cursorCaptured = c; }
+    bool Input::IsCursorCaptured() const { return cursorCaptured; }
+    void Input::ScrollCallback(GLFWwindow*, double, double) {}
+#else
     void Input::AttachWindow(GLFWwindow* w)
     {
         window = w;
@@ -134,4 +152,5 @@ namespace FRCBananaSim::Renderer
             self->mouseScrollDeltaY += yoffset;
         }
     }
+#endif
 }

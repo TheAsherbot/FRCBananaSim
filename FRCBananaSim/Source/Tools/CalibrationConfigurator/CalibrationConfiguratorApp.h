@@ -16,6 +16,7 @@
 #include "Calibration/LogBundleImporter.h"
 #include "Calibration/BananaSimStreamClient.h"
 #include "Calibration/ReplayRunner.h"
+#include "Calibration/SensorNoiseFit.h"
 #include "Calibration/ReplayStreams.h"
 #include "Calibration/StagedCalibrator.h"
 #include "Core/ECS/Core/Scene.h"
@@ -160,6 +161,11 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         // Limelight (AddLimelight registration). Sidecar cameras alone do
         // not create Vision pages.
         bool SchemaListsLimelight() const;
+        // IMU names from AddIMU registration evidence only (connected
+        // schema + loaded recording schemas, kind "imu"); sidecar
+        // sensors alone never create Sensor Noise pages.
+        std::vector<std::string> RegisteredImuNames() const;
+        void RenderSensorNoisePage(const std::string& imuName);
         // Passive-recorder UI + pipeline (BananaSimRecorder P1).
         void RenderConnectionCard();
         void RenderMechanismCheck();
@@ -170,6 +176,10 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
         void AdvanceRecordingPipeline();
         void StartGroupedFit(bool synchronous, std::string* outError);
         bool LoadRecordingDirectory(const std::string& dir, std::string* outError);
+        // Auto-load every v3 recording folder under <robotDir>/calibration_runs
+        // (skips backups/ and per-target archive folders without recording.json,
+        // and folders already in the list). Called when a robot folder loads.
+        void AutoLoadRecordings(const std::filesystem::path& robotDir);
         void RefreshFitGateNotes();
         std::string SaveRecordingEntry(size_t entryIdx, std::string* outError);
         void RefreshArchiveList();
@@ -405,6 +415,14 @@ namespace FRCBananaSim::Tools::CalibrationConfigurator
             size_t gateFrameCount = static_cast<size_t>(-1);
         };
         std::vector<RecordingEntry> m_recordings;
+        // Sensor Noise page state (last Allan fit; measured only when ok)
+        int m_sensorNoiseRecIdx = -1;
+        int m_sensorNoiseAxis = 2; // 0 X, 1 Y, 2 Z (yaw rate)
+        bool m_hasSensorNoiseFit = false;
+        std::string m_sensorNoiseFitImu;
+        std::string m_sensorNoiseFitLabel;
+        double m_sensorNoiseFitRateHz = 0.0;
+        Calibration::StationaryGyroFit m_sensorNoiseFit{};
         // Per-mechanism replay-input policy for grouped fits (Q15).
         std::unordered_map<std::string, int> m_replayPolicyIdx; // 0 Auto, 1 Applied V, 2 Command
 

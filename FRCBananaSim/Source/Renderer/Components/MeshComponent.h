@@ -26,6 +26,8 @@ namespace FRCBananaSim::Renderer::Components
         Plane,     ///< Unit quad on the XZ plane facing +Y.
         Cylinder,  ///< Unit cylinder along vertical Y-axis (steer housing).
         CylinderX, ///< Unit cylinder along horizontal X-axis (wheel).
+        Cone,      ///< Unit cone along vertical Y-axis (base at -0.5, apex at +0.5).
+        Torus,     ///< Unit torus/ring in XZ plane (outer diam 1.0, Y height 1.0).
         GlbMesh    ///< Binary glTF model at glbAssetPath.
     };
 

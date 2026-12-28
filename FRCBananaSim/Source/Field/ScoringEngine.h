@@ -14,7 +14,7 @@ struct ScoreEvent { double timeS=0; std::string zoneId, alliance, phase; int poi
 enum class Mode { Practice, Match };
 class ScoringEngine {
 public:
-    explicit ScoringEngine(const FieldManifest& m): manifest_(m) {}
+    explicit ScoringEngine(const FieldManifest& m);
     void SetMode(Mode m){ mode_=m; }
     void SetHook(std::shared_ptr<IGameRulesHook> h){ hook_=std::move(h); }
     void ClearScore(){ blue_=red_=0; events_.clear(); zonePoints_.clear(); cooldowns_.clear(); autoBlue_=autoRed_=0; }
@@ -43,9 +43,31 @@ public:
     // Returns events scored this tick; piece actions applied to pieces.
     std::vector<ScoreEvent> Update(double timeS, double matchTimeS, bool dsAuto,
         std::vector<PieceState>& pieces, const std::vector<RobotState>& robots, bool phaseEnding=false);
+    // Allocation-free fast path returning true if any piece state was modified (Despawn / TeleportToExit).
+    bool UpdateNoAlloc(double timeS, double matchTimeS, bool dsAuto,
+        std::vector<PieceState>& pieces, const std::vector<RobotState>& robots,
+        bool phaseEnding=false, std::vector<ScoreEvent>* outEvents=nullptr);
+    bool HasRobotZones() const { return hasRobotZones_; }
     static bool InsideZone(const ScoringZone& z, glm::dvec3 p);
 private:
+    struct CompiledZone {
+        enum class ShapeKind : uint8_t { Box, Cylinder, Sphere, Wedge };
+        enum class TypeKind : uint8_t { PieceEntersZone, RobotInZone };
+        enum class ActionKind : uint8_t { None, Despawn, TeleportToExit };
+        ShapeKind shape = ShapeKind::Box;
+        TypeKind type = TypeKind::PieceEntersZone;
+        ActionKind action = ActionKind::None;
+        double cosYaw = 1.0, sinYaw = 0.0;
+        double radiusSq = 0.0;
+        double halfHeight = 0.0;
+        double halfX = 0.0, halfY = 0.0, halfZ = 0.0;
+        double boundMaxXY = 0.0, boundHalfZ = 0.0;
+        std::string robotLatchKey;
+        bool Contains(const ScoringZone& z, const glm::dvec3& p) const;
+    };
     FieldManifest manifest_; Mode mode_=Mode::Practice;
+    std::vector<CompiledZone> compiledZones_;
+    bool hasRobotZones_ = false;
     std::shared_ptr<IGameRulesHook> hook_;
     int blue_=0, red_=0, autoBlue_=0, autoRed_=0;
     std::vector<ScoreEvent> events_;

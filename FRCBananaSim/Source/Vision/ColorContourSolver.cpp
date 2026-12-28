@@ -144,8 +144,12 @@ namespace FRCBananaSim::Vision
         const bool wrapHue = (hMin > hMax);
 
         const size_t totalPx = static_cast<size_t>(width) * static_cast<size_t>(height);
-        std::vector<uint8_t> mask(totalPx, 0u);
-        std::vector<uint8_t> scratch(totalPx, 0u);
+        thread_local std::vector<uint8_t> s_mask;
+        thread_local std::vector<uint8_t> s_scratch;
+        s_mask.assign(totalPx, 0u);
+        s_scratch.assign(totalPx, 0u);
+        auto& mask = s_mask;
+        auto& scratch = s_scratch;
 
         for (int y = v0; y < v1; ++y)
         {
@@ -197,9 +201,12 @@ namespace FRCBananaSim::Vision
         }
 
         // 8-connected component BFS extraction
-        std::vector<uint8_t> visited(totalPx, 0u);
-        std::vector<int> queue;
-        queue.reserve(4096);
+        thread_local std::vector<uint8_t> s_visited;
+        thread_local std::vector<int> s_queue;
+        s_visited.assign(totalPx, 0u);
+        auto& visited = s_visited;
+        auto& queue = s_queue;
+        if (queue.capacity() < 4096) queue.reserve(4096);
 
         const double totalImgArea = std::max(1.0, static_cast<double>(totalPx));
         int nextId = 0;

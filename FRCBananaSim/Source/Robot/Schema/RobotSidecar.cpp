@@ -501,6 +501,8 @@ namespace FRCBananaSim::Robot::Schema
             generated.centerLocalM = mech.mountOffsetM;
             generated.radiusM = mech.rollerRadiusM;
             generated.lengthM = mech.rollerLengthM;
+            generated.maxDiameterExpansionM = mech.maxDiameterExpansionM;
+            generated.expansionRefRpm = mech.expansionRefRpm;
             // Not mechanism fields: configurator creation policy (see header).
             generated.surface = (mech.role == "flywheel") ? "neoprene_black" : "silicone_green";
             generated.rigid = (mech.role == "flywheel");

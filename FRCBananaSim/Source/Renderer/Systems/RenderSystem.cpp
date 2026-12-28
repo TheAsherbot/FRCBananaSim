@@ -11,6 +11,7 @@
 #include "Core/ECS/Components/TransformComponent.h"
 #include "Physics/Components/RigidBodyComponent.h"
 #include "Telemetry/TelemeteryViewer/TelemetryMacros.h"
+#include "Telemetry/SliceProfileStats.h"
 
 #include <glm/gtc/matrix_transform.hpp>
 
@@ -143,8 +144,12 @@ namespace FRCBananaSim::Renderer::Systems
             }
         });
 
-        submission = RenderFrameSubmission{};
+        submission.opaquePrimitives.clear();
+        submission.translucentPrimitives.clear();
+        submission.opaqueGlbs.clear();
+        submission.translucentGlbs.clear();
         submission.extraTriangles = extraTriangles_;
+        submission.aprilTagQuads = aprilTagQuads_;
         for (size_t i = 0; i < opaqueBuckets_.size(); ++i)
         {
             if (!opaqueBuckets_[i].empty())
@@ -197,8 +202,15 @@ namespace FRCBananaSim::Renderer::Systems
     void RenderSystem::RenderUpdate()
     {
         SIM_PROFILE_SCOPE("RenderSystem::RenderUpdate");
-        RenderFrameSubmission submission;
-        BuildSubmission(submission);
-        renderer.RenderSceneFrame(submission);
+        const bool prof = Telemetry::SliceProfiler::IsFrameEnabled();
+        auto& profStats = Telemetry::SliceProfiler::Mutable();
+        {
+            Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.renderBuildSubmission1Ns);
+            BuildSubmission(lastSubmission_);
+        }
+        {
+            Telemetry::SliceProfiler::ScopedNs scope(prof, profStats.renderSceneFrameNs);
+            renderer.RenderSceneFrame(lastSubmission_);
+        }
     }
 }

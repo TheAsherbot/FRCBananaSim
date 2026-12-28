@@ -34,6 +34,7 @@ namespace FRCBananaSim::Calibration
             if (auto s = NormalizePrefixPattern(key, "rollers.", "rollers.<name>"); !s.empty()) return s;
             if (auto s = NormalizePrefixPattern(key, "materials.", "materials.<name>"); !s.empty()) return s;
             if (auto s = NormalizePrefixPattern(key, "cameras.", "cameras.<name>"); !s.empty()) return s;
+            if (auto s = NormalizePrefixPattern(key, "sensors.", "sensors.<name>"); !s.empty()) return s;
             return std::string(key);
         }
 
@@ -393,6 +394,18 @@ namespace FRCBananaSim::Calibration
                   1.0, 1.0, 0.2, 0.05, 10.0, false,
                   "Surface gear ratio between the driving mechanism shaft and this specific roller.",
                   "Compute pulley/sprocket tooth ratio from driver shaft to this roller." },
+                { "rollers.<name>.maxDiameterExpansionM", "Max Centrifugal Diameter Expansion", "rollers", "m",
+                  0.0, 0.0, 0.006, 0.0, 0.05, false,
+                  "Total outer diameter growth (e.g. 0.0127 m = 0.5 in) reached at or above the reference angular speed.",
+                  "Measure high-speed diameter with a strobe/high-speed video minus static wheel diameter." },
+                { "rollers.<name>.expansionRefRadPerSec", "Expansion Reference Angular Speed", "rollers", "rad/s",
+                  157.07963268, 157.07963268, 50.0, 10.0, 2000.0, false,
+                  "Roller shaft angular velocity (rad/s; 157.08 rad/s = 1500 RPM) at which full centrifugal diameter expansion is reached.",
+                  "Use free-speed or operating RPM of the roller shaft converted to rad/s (RPM * pi / 30)." },
+                { "rollers.<name>.coreRadiusM", "Solid Inner Hub Core Radius", "rollers", "m",
+                  0.0, 0.0, 0.005, 0.0, 0.15, false,
+                  "Impenetrable inner plastic hub/axle radius (m) inside compliant wheels; 0 auto-derives ~45% of outer radius.",
+                  "Measure the solid wheel core/hub radius inside the compliant fingers or spokes." },
 
                 // =============================================================
                 // --- Materials (materials.<name>.<field>) ---
@@ -410,6 +423,30 @@ namespace FRCBananaSim::Calibration
                   "Elastic rebound coefficient (0 = dead stop, 1 = perfect bounce).",
                   "Drop object from known height h0 and measure bounce h1: e = sqrt(h1 / h0)." },
 
+
+                // --- Sensor Noise (sensors.<name>.<field>, SN-3) ---
+                { "sensors.<name>.gyroWhiteNoiseDensity", "Gyro White Noise Density", "sensors", "rad/s/sqrt(Hz)",
+                  0.0, 0.001, 0.001, 0.0, 0.1, true,
+                  "Measured from stationary Allan fit; preset prior until fitted.",
+                  "Record 60-120 s stationary, fit on Sensor Noise page." },
+                { "sensors.<name>.gyroBiasInstability", "Gyro Bias Instability", "sensors", "rad/s",
+                  0.0, 0.0001, 0.0001, 0.0, 0.01, true,
+                  "Allan floor bias drift magnitude.", "Stationary Allan fit." },
+                { "sensors.<name>.gyroBiasCorrelationTimeS", "Gyro Bias Correlation Time", "sensors", "s",
+                  300.0, 300.0, 100.0, 1.0, 3600.0, true,
+                  "Bias drift correlation time from Allan floor location.", "Stationary Allan fit." },
+                { "sensors.<name>.gyroInitialBiasStdDev", "Gyro Initial Bias StdDev", "sensors", "rad/s",
+                  0.0, 0.0, 0.001, 0.0, 0.01, true,
+                  "Per-power-cycle turn-on bias spread.", "Multiple stationary recordings across power cycles." },
+                { "sensors.<name>.gyroScaleFactorErrorPpm", "Gyro Scale Factor Error", "sensors", "ppm",
+                  0.0, 0.0, 1000.0, -50000.0, 50000.0, true,
+                  "Rate scale error from rotation test.", "Slow full rotations vs known angle." },
+                { "sensors.<name>.encoderPositionNoiseStdDevRot", "Encoder Position Noise", "sensors", "rot",
+                  0.0, 0.0, 0.001, 0.0, 0.1, true,
+                  "Excess position noise above CPR quantization.", "Stationary encoder recording." },
+                { "sensors.<name>.encoderVelocityNoiseStdDevRps", "Encoder Velocity Noise", "sensors", "rot/s",
+                  0.0, 0.0, 0.01, 0.0, 1.0, true,
+                  "Excess velocity noise above windowing.", "Stationary encoder recording." },
                 // =============================================================
                 // --- Vision Cameras (cameras.<name>.<field>) ---
                 // =============================================================
@@ -571,6 +608,13 @@ namespace FRCBananaSim::Calibration
             placeholder = "cameras.<name>";
             prefix = "cameras.";
         }
+        else if (subsystem.rfind("sensors.", 0) == 0)
+        {
+            instanceName = std::string(subsystem.substr(8));
+            targetSub = "sensors";
+            placeholder = "sensors.<name>";
+            prefix = "sensors.";
+        }
 
         for (const auto& spec : BuildCatalog())
         {
@@ -611,6 +655,7 @@ namespace FRCBananaSim::Calibration
         if (auto s = extractNamed("couplings."); !s.empty()) return s;
         if (auto s = extractNamed("rollers."); !s.empty()) return s;
         if (auto s = extractNamed("cameras."); !s.empty()) return s;
+        if (auto s = extractNamed("sensors."); !s.empty()) return s;
         return "";
     }
 

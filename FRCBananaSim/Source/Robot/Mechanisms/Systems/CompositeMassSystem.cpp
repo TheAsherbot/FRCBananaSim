@@ -40,7 +40,43 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
 
     void CompositeMassSystem::SetSwerveModel(Robot::Drivetrain::Model::SwerveDrivetrainModel* model)
     {
+        if (swerveModel != model)
+        {
+            for (auto& c : assemblyCaches_) c.valid = false;
+        }
         swerveModel = model;
+    }
+
+    void CompositeMassSystem::RefreshCompCacheIfNeeded()
+    {
+        const std::size_t count = scene.GetComponentCount<CompositeMassComponent>();
+        if (!compCacheDirty_ && count == cachedCompCount_)
+        {
+            return;
+        }
+        cachedCompCount_ = count;
+        ownedComponents_.clear();
+        if (!ownedEntities_.empty())
+        {
+            for (Core::ECS::Core::Entity entity : ownedEntities_)
+            {
+                if (scene.GetComponent<CompositeMassComponent>(entity))
+                {
+                    ownedComponents_.push_back(entity);
+                }
+            }
+        }
+        else
+        {
+            scene.Each<CompositeMassComponent>([&](Core::ECS::Core::Entity entity, CompositeMassComponent&)
+            {
+                if (IsEntityOwned(entity))
+                {
+                    ownedComponents_.push_back(entity);
+                }
+            });
+        }
+        compCacheDirty_ = false;
     }
 
     void CompositeMassSystem::FixedUpdate(double dt)
@@ -52,12 +88,11 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
             return;
         }
 
-        auto entities = scene.Query<CompositeMassComponent>();
-        for (auto entity : entities)
+        RefreshCompCacheIfNeeded();
+
+        for (Core::ECS::Core::Entity entity : ownedComponents_)
         {
-            if (!ownedEntities.empty() && !ownedEntities.contains(entity)) continue;
-            auto* comp = scene.GetComponent<CompositeMassComponent>(entity);
-            if (comp)
+            if (auto* comp = scene.GetComponent<CompositeMassComponent>(entity))
             {
                 UpdateAssembly(*comp);
             }
@@ -77,38 +112,50 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
             return;
         }
 
-        auto chassisPose = LinkFrame::GetWorld(scene, comp.chassisEntity, joltContext);
-        glm::vec3 chassisPos = chassisPose.position;
-        glm::quat chassisRot = chassisPose.rotation;
-
-        glm::mat3 chassisRotInv = glm::transpose(glm::mat3_cast(chassisRot));
-
-        // 1. Accumulate Total Mass and First Moment of Mass (Center of Mass in Chassis Frame)
-        double totalMass = std::max(static_cast<double>(chassisRb->mass), 0.1);
-        // Link origins are not link COMs. Accumulate true COM positions
-        // (origin + R * centerOfMassOffset) for chassis and mechanisms;
-        // using origins understates CG offset and yaw inertia.
-        glm::dvec3 firstMoment = totalMass *
-            glm::dvec3(chassisRb->centerOfMassOffset);
-
-        struct LinkContribution
+        // Read chassis pose via lock-free Jolt BodyInterface (when Dynamic) or ECS transform.
+        glm::vec3 chassisPos{ 0.0f };
+        glm::quat chassisRot{ 1.0f, 0.0f, 0.0f, 0.0f };
+        const bool joltReady = (joltContext && joltContext->IsInitialized());
+        const bool chassisEcsIsTruth =
+            chassisRb->motionType == Physics::Components::BodyMotionType::Kinematic ||
+            chassisRb->motionType == Physics::Components::BodyMotionType::Static;
+        bool gotChassisPose = false;
+        if (!chassisEcsIsTruth && joltReady && !chassisRb->bodyID.IsInvalid())
         {
-            double mass = 0.0;
-            glm::vec3 posRelChassis{ 0.0f };
-            glm::mat3 rotRelChassis{ 1.0f };
-            glm::mat3 localInertia{ 0.0f };
-        };
+            const JPH::BodyInterface& bi = joltContext->GetPhysicsSystem().GetBodyInterfaceNoLock();
+            if (bi.IsAdded(chassisRb->bodyID))
+            {
+                JPH::RVec3 p = bi.GetPosition(chassisRb->bodyID);
+                JPH::Quat q = bi.GetRotation(chassisRb->bodyID);
+                chassisPos = glm::vec3(static_cast<float>(p.GetX()), static_cast<float>(p.GetY()), static_cast<float>(p.GetZ()));
+                chassisRot = glm::quat(q.GetW(), q.GetX(), q.GetY(), q.GetZ());
+                gotChassisPose = true;
+            }
+        }
+        if (!gotChassisPose)
+        {
+            if (const auto* wt = scene.GetComponent<WorldTransformComponent>(comp.chassisEntity))
+            {
+                chassisPos = wt->worldPosition;
+                chassisRot = wt->worldRotation;
+            }
+            else if (const auto* tc = scene.GetComponent<TransformComponent>(comp.chassisEntity))
+            {
+                chassisPos = tc->position;
+                chassisRot = tc->rotation;
+            }
+        }
 
-        std::vector<LinkContribution> contributions;
-        contributions.reserve(comp.mechanismLinks.size() + 1);
+        const glm::quat chassisRotNorm = glm::normalize(chassisRot);
+        const glm::quat chassisRotInvQuat = glm::conjugate(chassisRotNorm);
 
-        // Add chassis link contribution (link 0)
-        LinkContribution chassisContrib;
-        chassisContrib.mass = chassisRb->mass;
-        chassisContrib.posRelChassis = chassisRb->centerOfMassOffset;
-        chassisContrib.rotRelChassis = glm::mat3(1.0f);
-        chassisContrib.localInertia = chassisRb->hasCustomInertia ? chassisRb->inertiaTensor : glm::mat3(1.0f);
-        contributions.push_back(chassisContrib);
+        // Read Stage 3c ECS poses for Kinematic mechanism links (authoritative at current time t,
+        // avoiding the t - dt lag from reading Jolt kinematic bodies prior to PushKinematicTransforms).
+        linkPosesScratch_.clear();
+        if (linkPosesScratch_.capacity() < comp.mechanismLinks.size())
+        {
+            linkPosesScratch_.reserve(comp.mechanismLinks.size());
+        }
 
         for (auto linkEntity : comp.mechanismLinks)
         {
@@ -125,45 +172,133 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
 
             glm::vec3 linkPos{ 0.0f };
             glm::quat linkRot{ 1.0f, 0.0f, 0.0f, 0.0f };
-
-            if (joltContext && joltContext->IsInitialized() && !linkRb->bodyID.IsInvalid())
+            const bool linkIsDynamic = (linkRb->motionType == Physics::Components::BodyMotionType::Dynamic);
+            bool gotLinkPose = false;
+            if (linkIsDynamic && joltReady && !linkRb->bodyID.IsInvalid())
             {
-                JPH::BodyInterface& bi = joltContext->GetBodyInterface();
-                JPH::RVec3 p = bi.GetPosition(linkRb->bodyID);
-                JPH::Quat q = bi.GetRotation(linkRb->bodyID);
-                linkPos = glm::vec3(static_cast<float>(p.GetX()), static_cast<float>(p.GetY()), static_cast<float>(p.GetZ()));
-                linkRot = glm::quat(q.GetW(), q.GetX(), q.GetY(), q.GetZ());
+                const JPH::BodyInterface& bi = joltContext->GetPhysicsSystem().GetBodyInterfaceNoLock();
+                if (bi.IsAdded(linkRb->bodyID))
+                {
+                    JPH::RVec3 p = bi.GetPosition(linkRb->bodyID);
+                    JPH::Quat q = bi.GetRotation(linkRb->bodyID);
+                    linkPos = glm::vec3(static_cast<float>(p.GetX()), static_cast<float>(p.GetY()), static_cast<float>(p.GetZ()));
+                    linkRot = glm::quat(q.GetW(), q.GetX(), q.GetY(), q.GetZ());
+                    gotLinkPose = true;
+                }
             }
-            else
+            if (!gotLinkPose)
             {
-                auto* linkWt = scene.GetComponent<WorldTransformComponent>(linkEntity);
-                if (linkWt)
+                if (const auto* linkWt = scene.GetComponent<WorldTransformComponent>(linkEntity))
                 {
                     linkPos = linkWt->worldPosition;
                     linkRot = linkWt->worldRotation;
                 }
-                else
+                else if (const auto* linkT = scene.GetComponent<TransformComponent>(linkEntity))
                 {
-                    auto* linkT = scene.GetComponent<TransformComponent>(linkEntity);
-                    if (linkT)
-                    {
-                        linkPos = linkT->position;
-                        linkRot = linkT->rotation;
-                    }
+                    linkPos = linkT->position;
+                    linkRot = linkT->rotation;
                 }
             }
 
-            // Express link transform relative to chassis base frame
-            glm::vec3 relPos = chassisRotInv * (linkPos - chassisPos);
-            glm::mat3 relRot = chassisRotInv * glm::mat3_cast(linkRot);
+            LinkKinPose pose;
+            pose.entity = linkEntity;
+            pose.mass = static_cast<double>(linkRb->mass);
+            pose.relPos = chassisRotInvQuat * (linkPos - chassisPos);
+            pose.relRot = glm::normalize(chassisRotInvQuat * glm::normalize(linkRot));
+            pose.comOffset = linkRb->centerOfMassOffset;
+            pose.localInertia = linkRb->hasCustomInertia ? linkRb->inertiaTensor : glm::mat3(0.05f * static_cast<float>(pose.mass));
+            linkPosesScratch_.push_back(pose);
+        }
 
+        // Dirty-gate: skip Parallel Axis matrix math and SetMassProperties when no link moved in chassis frame.
+        AssemblyRelCache* cache = nullptr;
+        for (auto& c : assemblyCaches_)
+        {
+            if (c.chassisEntity == comp.chassisEntity)
+            {
+                cache = &c;
+                break;
+            }
+        }
+        if (!cache)
+        {
+            assemblyCaches_.push_back(AssemblyRelCache{});
+            cache = &assemblyCaches_.back();
+            cache->chassisEntity = comp.chassisEntity;
+        }
+
+        const double chassisMassClamped = std::max(static_cast<double>(chassisRb->mass), 0.1);
+        const bool joltSyncReady = !joltReady || chassisRb->bodyID.IsInvalid() ||
+            (comp.appliedJoltMassKg > 0.0 && cache->chassisBodyID == chassisRb->bodyID);
+        if (cache->valid &&
+            joltSyncReady &&
+            cache->swerveModel == swerveModel &&
+            cache->chassisMass == chassisMassClamped &&
+            cache->chassisComOffset == chassisRb->centerOfMassOffset &&
+            cache->relPositions.size() == linkPosesScratch_.size())
+        {
+            bool unchanged = true;
+            for (size_t i = 0; i < linkPosesScratch_.size(); ++i)
+            {
+                const glm::vec3 dPos = linkPosesScratch_[i].relPos - cache->relPositions[i];
+                const float qDot = std::abs(glm::dot(linkPosesScratch_[i].relRot, cache->relRotations[i]));
+                if (linkPosesScratch_[i].mass != cache->linkMasses[i] ||
+                    glm::dot(dPos, dPos) > 1e-10f ||
+                    qDot < (1.0f - 1e-6f))
+                {
+                    unchanged = false;
+                    break;
+                }
+            }
+            if (unchanged)
+            {
+                return;
+            }
+        }
+
+        cache->chassisBodyID = chassisRb->bodyID;
+        cache->swerveModel = swerveModel;
+        cache->chassisMass = chassisMassClamped;
+        cache->chassisComOffset = chassisRb->centerOfMassOffset;
+        cache->relPositions.resize(linkPosesScratch_.size());
+        cache->relRotations.resize(linkPosesScratch_.size());
+        cache->linkMasses.resize(linkPosesScratch_.size());
+        for (size_t i = 0; i < linkPosesScratch_.size(); ++i)
+        {
+            cache->relPositions[i] = linkPosesScratch_[i].relPos;
+            cache->relRotations[i] = linkPosesScratch_[i].relRot;
+            cache->linkMasses[i] = linkPosesScratch_[i].mass;
+        }
+        cache->valid = true;
+
+        // 1. Accumulate Total Mass and First Moment of Mass (Center of Mass in Chassis Frame)
+        double totalMass = chassisMassClamped;
+        glm::dvec3 firstMoment = totalMass * glm::dvec3(chassisRb->centerOfMassOffset);
+
+        contributionsScratch_.clear();
+        if (contributionsScratch_.capacity() < linkPosesScratch_.size() + 1)
+        {
+            contributionsScratch_.reserve(linkPosesScratch_.size() + 1);
+        }
+
+        // Add chassis link contribution (link 0)
+        LinkContribution chassisContrib;
+        chassisContrib.mass = chassisRb->mass;
+        chassisContrib.posRelChassis = chassisRb->centerOfMassOffset;
+        chassisContrib.rotRelChassis = glm::mat3(1.0f);
+        chassisContrib.localInertia = chassisRb->hasCustomInertia ? chassisRb->inertiaTensor : glm::mat3(1.0f);
+        contributionsScratch_.push_back(chassisContrib);
+
+        for (const auto& lp : linkPosesScratch_)
+        {
+            const glm::mat3 relRot = glm::mat3_cast(lp.relRot);
             LinkContribution contrib;
-            contrib.mass = static_cast<double>(linkRb->mass);
-            contrib.posRelChassis = relPos + relRot * linkRb->centerOfMassOffset;
+            contrib.mass = lp.mass;
+            contrib.posRelChassis = lp.relPos + relRot * lp.comOffset;
             contrib.rotRelChassis = relRot;
-            contrib.localInertia = linkRb->hasCustomInertia ? linkRb->inertiaTensor : glm::mat3(0.05f * static_cast<float>(contrib.mass));
+            contrib.localInertia = lp.localInertia;
 
-            contributions.push_back(contrib);
+            contributionsScratch_.push_back(contrib);
 
             totalMass += contrib.mass;
             firstMoment += static_cast<double>(contrib.mass) * glm::dvec3(contrib.posRelChassis);
@@ -174,7 +309,7 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
         // 2. Parallel Axis Theorem: Sum Rotated Link Inertias and Stepping Tensors
         glm::dmat3 compositeInertiaEngine(0.0);
 
-        for (const auto& item : contributions)
+        for (const auto& item : contributionsScratch_)
         {
             // Rotated local inertia about link's own COM
             glm::dmat3 rMat = glm::dmat3(item.rotRelChassis);

@@ -1,0 +1,277 @@
+{
+  "exportStatus": "warnings",
+  "timestamp": "2026-12-24T12:12:39.472483",
+  "summary": {
+    "robotName": "Shooter SIm Test",
+    "totalMass_kg": 3.156142946229346,
+    "linkCount": 2,
+    "jointCount": 2,
+    "treeJointCount": 1,
+    "closureCount": 1,
+    "foldedCount": 0,
+    "totalTriangles": 468
+  },
+  "validation": {
+    "exported_mass_kg": 3.156142946229346,
+    "cad_mass_kg": 3.156142946229346,
+    "mass_error_pct": 0.0,
+    "com_distance_mm": 5.421010862427522e-17,
+    "inertia_error_pct": 2.017572123705372e-14,
+    "excluded_proxy_mass_kg": 0,
+    "product_sign": 1
+  },
+  "links": [
+    {
+      "name": "base_link",
+      "mass_kg": 3.132011,
+      "com": [
+        -0.0,
+        0.0,
+        0.0
+      ],
+      "collider_offset_mm": 2.614199761082605e-09,
+      "triangles": 360,
+      "material": "steel_4140",
+      "occurrences": [
+        "Shooter SIm Test",
+        "Bottom Roller:1",
+        "Top Roller:1"
+      ]
+    },
+    {
+      "name": "component3",
+      "mass_kg": 0.024132,
+      "com": [
+        0.0,
+        0.0005,
+        -0.069
+      ],
+      "collider_offset_mm": 3.0068946005785524e-14,
+      "triangles": 108,
+      "material": "steel_4140",
+      "occurrences": [
+        "Component3:1"
+      ]
+    }
+  ],
+  "joints": [
+    {
+      "name": "Revolute 1",
+      "type": "revolute",
+      "parent_link": "base_link",
+      "child_link": "component3",
+      "disposition": "tree",
+      "occ1": "Component3:1",
+      "occ2": "Top Roller:1",
+      "has_limits": false,
+      "lower_limit": 0.0,
+      "upper_limit": 0.0
+    },
+    {
+      "name": "Revolute 2",
+      "type": "revolute",
+      "parent_link": "base_link",
+      "child_link": "component3",
+      "disposition": "closure",
+      "occ1": "Component3:1",
+      "occ2": "Bottom Roller:1",
+      "has_limits": false,
+      "lower_limit": 0.0,
+      "upper_limit": 0.0
+    }
+  ],
+  "motionLinks": [],
+  "massByMaterial": {
+    "steel_4140": 3.1561429999999997
+  },
+  "diagnostics": [
+    {
+      "code": "I110",
+      "severity": "INFO",
+      "message": "Drove 2 joint(s) to zero pose for capture: Revolute 1 (3.5392 rad -> 0), Revolute 2 (4.2468 rad -> 0). They will be restored."
+    },
+    {
+      "code": "W230",
+      "severity": "WARN",
+      "message": "No occurrence is marked Grounded. Everything not connected by a movable joint is treated as the chassis (base_link). Ground your chassis component to remove this ambiguity."
+    },
+    {
+      "code": "W402",
+      "severity": "WARN",
+      "message": "Revolute joint 'Revolute 1' has no limits.",
+      "target": "Revolute 1"
+    },
+    {
+      "code": "W402",
+      "severity": "WARN",
+      "message": "Revolute joint 'Revolute 2' has no limits.",
+      "target": "Revolute 2"
+    },
+    {
+      "code": "I130",
+      "severity": "INFO",
+      "message": "Inertia product sign: Fusion returns tensor-element products (sign +1). LOW CONFIDENCE: no body had significant products; used the default."
+    },
+    {
+      "code": "W240",
+      "severity": "WARN",
+      "message": "Loop-closing joint 'Revolute 2' between 'base_link' and 'component3' not matched to a sidecar four_bar_loop.",
+      "target": "Revolute 2"
+    },
+    {
+      "code": "W304",
+      "severity": "WARN",
+      "message": "Link 'component3' inertia is physically valid but too small for the C++ loader's absolute 1e-9 positive-definite test (RobotSchemaLoader::Validate will report an error). Merge it into a neighbouring link, or relax InertiaTensor::IsPositiveDefinite().",
+      "target": "component3"
+    },
+    {
+      "code": "W210",
+      "severity": "WARN",
+      "message": "Robot CoM has negative Z (-0.0000 m). Check the CAD floor/origin and up axis."
+    },
+    {
+      "code": "W210",
+      "severity": "WARN",
+      "message": "Lowest point of the robot is -0.094 m from the floor plane (expected within 2 cm of 0). Check the CAD origin / ROBOT_ORIGIN point and the up axis."
+    },
+    {
+      "code": "W501",
+      "severity": "WARN",
+      "message": "Joint 'elevator_stage1_slider' referenced in mechanisms[0] ('elevator_drive').targetJoint was not found in exported tree joints.",
+      "target": "elevator_stage1_slider"
+    },
+    {
+      "code": "W501",
+      "severity": "WARN",
+      "message": "Joint 'arm_shoulder_hinge' referenced in mechanisms[1] ('arm_shoulder').targetJoint was not found in exported tree joints.",
+      "target": "arm_shoulder_hinge"
+    },
+    {
+      "code": "W501",
+      "severity": "WARN",
+      "message": "Joint 'arm_wrist_hinge' referenced in mechanisms[2] ('arm_wrist').targetJoint was not found in exported tree joints.",
+      "target": "arm_wrist_hinge"
+    },
+    {
+      "code": "W501",
+      "severity": "WARN",
+      "message": "Joint 'fourbar_crank_hinge' referenced in mechanisms[3] ('intake_fourbar_deploy').targetJoint was not found in exported tree joints.",
+      "target": "fourbar_crank_hinge"
+    },
+    {
+      "code": "W501",
+      "severity": "WARN",
+      "message": "Link 'arm_wrist_link' referenced in mechanisms[4] ('shooter_flywheel').parentLink was not found in exported links. Did you mean 'base_link'?",
+      "target": "arm_wrist_link",
+      "suggestion": "base_link"
+    },
+    {
+      "code": "W501",
+      "severity": "WARN",
+      "message": "Link 'shooter_flywheel_visual' referenced in mechanisms[4] ('shooter_flywheel').visualLink was not found in exported links.",
+      "target": "shooter_flywheel_visual"
+    },
+    {
+      "code": "W501",
+      "severity": "WARN",
+      "message": "Link 'intake_coupler_link' referenced in mechanisms[5] ('intake_roller').parentLink was not found in exported links.",
+      "target": "intake_coupler_link"
+    },
+    {
+      "code": "W501",
+      "severity": "WARN",
+      "message": "Joint 'elevator_stage1_slider' referenced in couplings[0] ('elevator_2stage_cascade').cascadeStages[].joint was not found in exported tree joints.",
+      "target": "elevator_stage1_slider"
+    },
+    {
+      "code": "W501",
+      "severity": "WARN",
+      "message": "Joint 'elevator_carriage_slider' referenced in couplings[0] ('elevator_2stage_cascade').cascadeStages[].joint was not found in exported tree joints.",
+      "target": "elevator_carriage_slider"
+    },
+    {
+      "code": "W501",
+      "severity": "WARN",
+      "message": "Joint 'fourbar_crank_hinge' referenced in couplings[1] ('intake_4bar_closure').crankJoint was not found in exported tree joints.",
+      "target": "fourbar_crank_hinge"
+    },
+    {
+      "code": "W501",
+      "severity": "WARN",
+      "message": "Joint 'fourbar_coupler_hinge' referenced in couplings[1] ('intake_4bar_closure').couplerJoint was not found in exported tree joints.",
+      "target": "fourbar_coupler_hinge"
+    },
+    {
+      "code": "W501",
+      "severity": "WARN",
+      "message": "Joint 'fourbar_follower_hinge' referenced in couplings[1] ('intake_4bar_closure').followerJoint was not found in exported tree joints.",
+      "target": "fourbar_follower_hinge"
+    },
+    {
+      "code": "W501",
+      "severity": "WARN",
+      "message": "Link 'intake_follower_link' referenced in couplings[1] ('intake_4bar_closure').closureParentLink was not found in exported links.",
+      "target": "intake_follower_link"
+    },
+    {
+      "code": "W501",
+      "severity": "WARN",
+      "message": "Link 'intake_coupler_link' referenced in couplings[1] ('intake_4bar_closure').closureChildLink was not found in exported links.",
+      "target": "intake_coupler_link"
+    },
+    {
+      "code": "W501",
+      "severity": "WARN",
+      "message": "Joint 'arm_shoulder_hinge' referenced in couplings[2] ('shoulder_to_wrist_coupling').powerCoupling.masterJoint was not found in exported tree joints.",
+      "target": "arm_shoulder_hinge"
+    },
+    {
+      "code": "W501",
+      "severity": "WARN",
+      "message": "Joint 'arm_wrist_hinge' referenced in couplings[2] ('shoulder_to_wrist_coupling').powerCoupling.slaveJoint was not found in exported tree joints.",
+      "target": "arm_wrist_hinge"
+    },
+    {
+      "code": "W501",
+      "severity": "WARN",
+      "message": "Joint 'arm_shoulder_hinge' referenced in sensors[1] ('shoulder_cancoder').targetJoint was not found in exported tree joints.",
+      "target": "arm_shoulder_hinge"
+    },
+    {
+      "code": "W501",
+      "severity": "WARN",
+      "message": "Joint 'elevator_stage1_slider' referenced in sensors[2] ('elevator_bottom_limit').targetJoint was not found in exported tree joints.",
+      "target": "elevator_stage1_slider"
+    },
+    {
+      "code": "W501",
+      "severity": "WARN",
+      "message": "Joint 'elevator_stage1_slider' referenced in sensors[3] ('elevator_top_limit').targetJoint was not found in exported tree joints.",
+      "target": "elevator_stage1_slider"
+    },
+    {
+      "code": "W501",
+      "severity": "WARN",
+      "message": "Link 'intake_coupler_link' referenced in sensors[4] ('intake_beam_break').parentLink was not found in exported links.",
+      "target": "intake_coupler_link"
+    },
+    {
+      "code": "W501",
+      "severity": "WARN",
+      "message": "Joint 'arm_shoulder_hinge' referenced in sensors[5] ('arm_joint_potentiometer').targetJoint was not found in exported tree joints.",
+      "target": "arm_shoulder_hinge"
+    },
+    {
+      "code": "W501",
+      "severity": "WARN",
+      "message": "Link 'intake_coupler_link' referenced in sensors[6] ('intake_distance_sensor').parentLink was not found in exported links.",
+      "target": "intake_coupler_link"
+    },
+    {
+      "code": "I502",
+      "severity": "INFO",
+      "message": "Passive joint 'Revolute 1' is not actuated by any mechanism or coupling.",
+      "target": "Revolute 1"
+    }
+  ]
+}

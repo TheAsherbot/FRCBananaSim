@@ -4,6 +4,10 @@
  */
 
 #include "TestFramework.h"
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <thread>
 #include "Core/UnitsTest.h"
 #include "Core/ParameterStoreTest.h"
 #include "Physics/PhysicsDeterminismTest.h"
@@ -17,9 +21,14 @@
 #include "Robot/ElevatorMechanismTest.h"
 #include "Robot/ArmFourBarFlywheelTest.h"
 #include "Robot/SensorSuiteTest.h"
+#include "Sensors/SensorNoiseTest.h"
+#include "Calibration/SensorNoiseFitTest.h"
 #include "Robot/DeviceSlotMapTest.h"
 #include "Bridge/SimDeviceLockstepTest.h"
 #include "Bridge/SharedMemoryBridgeTest.h"
+#include "Bridge/LockstepEndToEndTest.h"
+#include "Fleet/FleetCoordinatorTest.h"
+#include "Fleet/FleetBenchmarkTest.h"
 #include "Field/FieldTest.h"
 #include "Robot/RobotAssemblerTest.h"
 #include "Integration/FullRobotEnduranceTest.h"
@@ -66,6 +75,9 @@
 #include "Robot/CameraSchemaAndLinterTests.h"
 #include "Vision/LimelightBackendAndNT4Tests.h"
 #include "Vision/Block11PixelVisionTests.h"
+#include "Robot/MechanismIsolationTest.h"
+#include "Interaction/ConfigurablePieceSpawnerTest.h"
+#include "VR/VrCoreTests.h"
 
 #include <iostream>
 #include <string>
@@ -84,9 +96,12 @@ using FRCBananaSim::Tests::RunRobotSchemaTest;
 using FRCBananaSim::Tests::RunElevatorMechanismTest;
 using FRCBananaSim::Tests::RunArmFourBarFlywheelTest;
 using FRCBananaSim::Tests::RunSensorSuiteTest;
+using FRCBananaSim::Tests::RunSensorNoiseTest;
+using FRCBananaSim::Tests::RunSensorNoiseFitTest;
 using FRCBananaSim::Tests::RunDeviceSlotMapTest;
 using FRCBananaSim::Tests::RunSimDeviceLockstepTest;
 using FRCBananaSim::Tests::RunSharedMemoryBridgeTest;
+using FRCBananaSim::Tests::RunLockstepEndToEndTest;
 using FRCBananaSim::Tests::RunRobotAssemblerTest;
 using FRCBananaSim::Tests::RunFullRobotEnduranceTest;
 using FRCBananaSim::Tests::RunDifferentialMechanismTest;
@@ -131,9 +146,37 @@ using FRCBananaSim::Tests::RunBlock10CameraTests;
 using FRCBananaSim::Tests::RunCameraSchemaAndLinterTests;
 using FRCBananaSim::Tests::RunLimelightBackendAndNT4Tests;
 using FRCBananaSim::Tests::RunBlock11PixelVisionTests;
+using FRCBananaSim::Tests::RunFleetCoordinatorTest;
+using FRCBananaSim::Tests::RunFleetBenchmarkTest;
+using FRCBananaSim::Tests::RunMechanismIsolationTest;
+using FRCBananaSim::Tests::RunConfigurablePieceSpawnerTest;
+using FRCBananaSim::Tests::RunVrCoreTests;
 
 int main(int argc, char* argv[])
 {
+
+    // Fleet test fake worker: coordinator spawns this exe as a
+    // synthetic headless worker (telemetry -> sleep -> result).
+    for (int i = 1; i < argc; ++i)
+    {
+        if (std::string(argv[i]) == "--fleet-fake-worker")
+        {
+            const double seconds = (i + 1 < argc) ? std::atof(argv[i + 1]) : 0.2;
+            std::printf("[HeadlessTelemetry] simTimeS=1.000 achievedSpeedX=6.200 "
+                        "requestedSpeedX=20.000 cpuMsPerStep=2.140 "
+                        "ackWaitMsPerStep=1.050 enabled=1 pos=(3.246,4.014)\n");
+            std::fflush(stdout);
+            std::this_thread::sleep_for(
+                std::chrono::duration<double>(seconds));
+            std::printf("[HeadlessResult] simTimeS=15.000 achievedSpeedX=6.225 "
+                        "requestedSpeedX=20.000 cpuMsPerStep=2.143 "
+                        "ackWaitMsPerStep=1.049 slices=750 "
+                        "finalPose=(3.246,4.014,-0.003deg) blueScore=3 "
+                        "redScore=1 seed=2352\n");
+            std::fflush(stdout);
+            return 0;
+        }
+    }
     std::cout << "======================================\n";
     std::cout << " FRC Banana Simulator - Headless Tests\n";
     std::cout << "======================================\n";
@@ -209,6 +252,16 @@ int main(int argc, char* argv[])
             runAll = false;
             RunSensorSuiteTest(ctx);
         }
+        else if (arg == "--sensor-noise")
+        {
+            runAll = false;
+            RunSensorNoiseTest(ctx);
+        }
+        else if (arg == "--sensor-noise-fit")
+        {
+            runAll = false;
+            RunSensorNoiseFitTest(ctx);
+        }
         else if (arg == "--device-slot-map")
         {
             runAll = false;
@@ -221,6 +274,21 @@ int main(int argc, char* argv[])
         {
             runAll = false;
             RunSharedMemoryBridgeTest(ctx);
+        }
+        else if (arg == "--lockstep-e2e")
+        {
+            runAll = false;
+            RunLockstepEndToEndTest(ctx);
+        }
+        else if (arg == "--fleet")
+        {
+            runAll = false;
+            RunFleetCoordinatorTest(ctx);
+        }
+        else if (arg == "--fleet-benchmark")
+        {
+            runAll = false;
+            RunFleetBenchmarkTest(ctx);
         }
         else if (arg == "--simdevice-lockstep")
         {
@@ -387,9 +455,6 @@ int main(int argc, char* argv[])
             runAll = false;
             RunUnitConversionTest(ctx);
         }
-        {
-            runAll = false;
-        }
         else if (arg == "--recording-fit-gates")
         {
             runAll = false;
@@ -409,7 +474,6 @@ int main(int argc, char* argv[])
         {
             runAll = false;
             RunFmsGatingTest(ctx);
-        RunMatchRecordGatingTest(ctx);
         }
         else if (arg == "--calibration-split-view")
         {
@@ -461,6 +525,21 @@ int main(int argc, char* argv[])
             runAll = false;
             RunBlock11PixelVisionTests(ctx);
         }
+        else if (arg == "--mechanism-isolation")
+        {
+            runAll = false;
+            RunMechanismIsolationTest(ctx);
+        }
+        else if (arg == "--piece-spawner")
+        {
+            runAll = false;
+            RunConfigurablePieceSpawnerTest(ctx);
+        }
+        else if (arg == "--vr")
+        {
+            runAll = false;
+            RunVrCoreTests(ctx);
+        }
         else
         {
             std::cerr << "Unknown test flag: " << arg << "\n";
@@ -486,6 +565,7 @@ int main(int argc, char* argv[])
         RunDeviceSlotMapTest(ctx);
         RunSimDeviceLockstepTest(ctx);
         RunSharedMemoryBridgeTest(ctx);
+        RunLockstepEndToEndTest(ctx);
         RunRobotAssemblerTest(ctx);
         RunFullRobotEnduranceTest(ctx);
         RunDifferentialMechanismTest(ctx);
@@ -529,6 +609,9 @@ int main(int argc, char* argv[])
         RunCameraSchemaAndLinterTests(ctx);
         RunLimelightBackendAndNT4Tests(ctx);
         RunBlock11PixelVisionTests(ctx);
+        RunMechanismIsolationTest(ctx);
+        RunConfigurablePieceSpawnerTest(ctx);
+        RunVrCoreTests(ctx);
     }
 
     std::cout << "======================================\n";

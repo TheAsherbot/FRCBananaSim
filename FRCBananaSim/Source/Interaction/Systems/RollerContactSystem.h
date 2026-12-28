@@ -26,6 +26,11 @@ namespace FRCBananaSim::Interaction::Systems
         static void BeginTick(Core::ECS::Core::Scene& scene);
 
         /**
+         * @brief Invalidates cached scene-level piece layout state (e.g. when toggling solver mode).
+         */
+        static void NotifyPieceLayoutChanged(Core::ECS::Core::Scene& scene);
+
+        /**
          * @brief Evaluates all active roller contacts and applies physical forces/torques in Jolt.
          * @param scene ECS scene containing robot mechanisms and game pieces.
          * @param robot Assembled robot data.

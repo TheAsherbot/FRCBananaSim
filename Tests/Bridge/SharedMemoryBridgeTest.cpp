@@ -254,5 +254,114 @@ void RunSharedMemoryBridgeTest(TestContext& ctx) {
         }
         TEST_EXPECT_TRUE(ctx, foundPigeon24);
     }
+
+    // Partial-frame Publish/Read and reused FeedbackFrame scratch must
+    // neither truncate active entries nor leak stale entries when the
+    // entry count shrinks or overflows malformed bounds.
+    {
+        Bridge::Shared::State state{};
+        uint64_t seenCmd = 0;
+
+        Bridge::Shared::CommandFrame cmdOut{};
+        cmdOut.count = 2;
+        cmdOut.dsFlags = Bridge::Shared::kDsEnabled;
+        cmdOut.entries[0].kind = Bridge::Shared::DeviceKind::TalonFX;
+        cmdOut.entries[0].id = 3;
+        cmdOut.entries[0].motorVoltage = 4.25;
+        cmdOut.entries[1].kind = Bridge::Shared::DeviceKind::Pwm;
+        cmdOut.entries[1].id = 7;
+        cmdOut.entries[1].pwmSpeed = -0.5;
+        Bridge::Shared::Publish(state.commandSequence, state.commands, cmdOut);
+
+        Bridge::Shared::CommandFrame dirtyCmd{};
+        dirtyCmd.count = 10;
+        dirtyCmd.entries[0].motorVoltage = 99.0;
+        dirtyCmd.entries[5].id = 777;
+        TEST_EXPECT_TRUE(ctx, Bridge::Shared::Read(state.commandSequence, state.commands, dirtyCmd, seenCmd));
+        TEST_EXPECT_EQ(ctx, static_cast<int>(dirtyCmd.count), 2);
+        TEST_EXPECT_NEAR(ctx, dirtyCmd.entries[0].motorVoltage, 4.25, 1e-9);
+        TEST_EXPECT_EQ(ctx, static_cast<int>(dirtyCmd.entries[1].id), 7);
+        TEST_EXPECT_NEAR(ctx, dirtyCmd.entries[1].pwmSpeed, -0.5, 1e-9);
+
+        // Malformed count (> kMaxDevices) still transfers cleanly so callers reject whole.
+        Bridge::Shared::CommandFrame badCmd{};
+        badCmd.count = Bridge::Shared::kMaxDevices + 5;
+        Bridge::Shared::Publish(state.commandSequence, state.commands, badCmd);
+        TEST_EXPECT_TRUE(ctx, Bridge::Shared::Read(state.commandSequence, state.commands, dirtyCmd, seenCmd));
+        TEST_EXPECT_EQ(ctx, static_cast<int>(dirtyCmd.count),
+            static_cast<int>(Bridge::Shared::kMaxDevices + 5));
+
+        Bridge::SimDeviceDispatcher reuseDisp;
+        TEST_EXPECT_TRUE(ctx, reuseDisp.RegisterMotor(2, 0, "talonfx", "rio", false));
+        Bridge::Shared::FeedbackFrame reusedFeedback{};
+        reusedFeedback.count = 120;
+        reusedFeedback.droppedCount = 9;
+        reusedFeedback.entries[0].yawDeg = 999.0;
+        reusedFeedback.entries[0].currentA = 88.0;
+        Bridge::Shared::WriteBus(reusedFeedback.entries[0].bus, "stalebus");
+        Control::SimOutputs out{};
+        out.rotorPositionsRot[0] = 1.5;
+        reuseDisp.BuildSharedFeedback(out, reusedFeedback);
+        TEST_EXPECT_EQ(ctx, static_cast<int>(reusedFeedback.droppedCount), 0);
+        TEST_EXPECT_TRUE(ctx, reusedFeedback.count == 1 + Control::MAX_DUTY_CYCLE_ENCODERS);
+        TEST_EXPECT_EQ(ctx, static_cast<int>(reusedFeedback.entries[0].kind),
+            static_cast<int>(Bridge::Shared::DeviceKind::TalonFX));
+        TEST_EXPECT_NEAR(ctx, reusedFeedback.entries[0].yawDeg, 0.0, 1e-9);
+        TEST_EXPECT_NEAR(ctx, reusedFeedback.entries[0].rawPositionRot, 1.5, 1e-9);
+        TEST_EXPECT_TRUE(ctx, Bridge::Shared::ReadBus(reusedFeedback.entries[0].bus) == "rio");
+
+        // Publish + Read feedback frame partial copy verification.
+        uint64_t seenFb = 0;
+        Bridge::Shared::Publish(state.feedbackSequence, state.feedback, reusedFeedback);
+        Bridge::Shared::FeedbackFrame dirtyFb{};
+        dirtyFb.count = 99;
+        dirtyFb.entries[0].rawPositionRot = -123.0;
+        TEST_EXPECT_TRUE(ctx, Bridge::Shared::Read(state.feedbackSequence, state.feedback, dirtyFb, seenFb));
+        TEST_EXPECT_EQ(ctx, static_cast<int>(dirtyFb.count), static_cast<int>(reusedFeedback.count));
+        TEST_EXPECT_NEAR(ctx, dirtyFb.entries[0].rawPositionRot, 1.5, 1e-9);
+    }
+
+    // Overflow CAN ID (>= 64), cross-bus ambiguity, leader+follower averaging,
+    // SeedInputLimits preservation, and StepClosedLoopControllers open/closed parity.
+    {
+        Bridge::SimDeviceDispatcher idxDisp;
+        TEST_EXPECT_TRUE(ctx, idxDisp.RegisterMotor(72, 2, "talonfx", "rio", false));
+        TEST_EXPECT_TRUE(ctx, idxDisp.RegisterFollower(73, 72, true)); // inverted follower on slot 2
+        // Cross-bus ambiguity on fast CAN id (< 64) when bus is omitted
+        TEST_EXPECT_TRUE(ctx, idxDisp.RegisterMotor(5, 4, "talonfx", "rio", false));
+        TEST_EXPECT_TRUE(ctx, idxDisp.RegisterMotor(5, 6, "talonfx", "canivore", false));
+
+        Control::SimInputs inputs{};
+        Bridge::Shared::CommandFrame cmd{};
+        cmd.count = 3;
+        cmd.entries[0].kind = Bridge::Shared::DeviceKind::TalonFX;
+        cmd.entries[0].id = 72;
+        cmd.entries[0].flags = Bridge::Shared::kCommandPresent | Bridge::Shared::kCommandDemandValid;
+        cmd.entries[0].motorVoltage = 8.0;
+        cmd.entries[1].kind = Bridge::Shared::DeviceKind::TalonFX;
+        cmd.entries[1].id = 73;
+        cmd.entries[1].flags = Bridge::Shared::kCommandPresent | Bridge::Shared::kCommandDemandValid;
+        cmd.entries[1].motorVoltage = -2.0; // inverted => +2.0 physical, mean = (8 + 2)/2 = 5.0 V
+        cmd.entries[2].kind = Bridge::Shared::DeviceKind::TalonFX;
+        cmd.entries[2].id = 5; // ambiguous across rio & canivore when bus is empty
+        cmd.entries[2].flags = Bridge::Shared::kCommandPresent | Bridge::Shared::kCommandDemandValid;
+        cmd.entries[2].motorVoltage = 4.0;
+        TEST_EXPECT_TRUE(ctx, idxDisp.ApplySharedCommands(cmd, inputs));
+        TEST_EXPECT_NEAR(ctx, inputs.motorCommands[2].demand, 5.0, 1e-9);
+        TEST_EXPECT_TRUE(ctx, idxDisp.GetDiagnostics().ambiguousDevice >= 1);
+
+        // Open-loop step leaves demands untouched; closed-loop PositionVoltage computes PID voltage.
+        Control::SimOutputs out{};
+        out.rotorPositionsRot[3] = 0.0;
+        inputs.motorCommands[2].mode = Control::MotorControlMode::Voltage;
+        inputs.motorCommands[3].mode = Control::MotorControlMode::PositionVoltage;
+        inputs.motorCommands[3].demand = 1.0;
+        inputs.motorCommands[3].gains.kP = 6.0;
+        idxDisp.StepClosedLoopControllers(inputs, out, 0.001);
+        TEST_EXPECT_NEAR(ctx, inputs.motorCommands[2].demand, 5.0, 1e-9);
+        TEST_EXPECT_EQ(ctx, static_cast<int>(inputs.motorCommands[3].mode),
+            static_cast<int>(Control::MotorControlMode::Voltage));
+        TEST_EXPECT_NEAR(ctx, inputs.motorCommands[3].demand, 6.0, 1e-9);
+    }
 }
 }

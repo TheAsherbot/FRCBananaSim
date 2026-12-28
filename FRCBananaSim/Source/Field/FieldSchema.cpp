@@ -1937,6 +1937,8 @@ bool ParseFieldManifest(const std::string& text, FieldManifest& m, std::string& 
     m.fallbackStaticManifest=j.value("fallbackStaticManifest","");
     m.carpetMaterial=j.value("carpetMaterial","");
     m.visualOffsetM=Vec(j,"visualOffsetM"); m.visualYawDeg=j.value("visualYawDeg",0.0);
+    m.spawnPiecesOnLoad=j.value("spawnPiecesOnLoad",true);
+    m.customSpherePhysics=j.value("customSpherePhysics",false);
     if (j.contains("matchTiming")) { auto& t=j["matchTiming"];
         m.matchTiming.autoDurationS=t.value("autoDurationS",15.0);
         m.matchTiming.postAutoGraceS=t.value("postAutoGraceS",0.0);
@@ -2112,6 +2114,8 @@ std::string SerializeFieldManifest(const FieldManifest& m) {
     j["aprilTagLayout"]=m.aprilTagLayout; j["fallbackStaticManifest"]=m.fallbackStaticManifest;
     j["carpetMaterial"]=m.carpetMaterial;
     j["visualOffsetM"]=VecJ(m.visualOffsetM); j["visualYawDeg"]=m.visualYawDeg;
+    j["spawnPiecesOnLoad"]=m.spawnPiecesOnLoad;
+    j["customSpherePhysics"]=m.customSpherePhysics;
     json t; t["autoDurationS"]=m.matchTiming.autoDurationS; t["postAutoGraceS"]=m.matchTiming.postAutoGraceS;
     t["teleopDurationS"]=m.matchTiming.teleopDurationS; t["segments"]=json::array();
     for(auto&s:m.matchTiming.segments) t["segments"].push_back({{"name",s.name},{"phase",s.phase},

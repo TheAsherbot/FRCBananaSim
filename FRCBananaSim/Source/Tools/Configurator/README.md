@@ -120,8 +120,13 @@ Getting your robot configured and ready for simulation takes just a few steps:
 The top toolbar provides complete project loading, discovery, and saving operations:
 
 ```
-[ CAD Folder: C:/Game Dev/.../Reference2026 ] [Open] [Browse...] | Recent: [ 1. Reference2026 v ] | Samples: [ Reference2026 v ] | [Camera Settings] [Auto-Generate Starter] [Save sidecar.json] [Clear]
+[ CAD Folder: C:/Game Dev/.../Reference2026 ] [Open] [Browse...] | Recent: [ 1. Reference2026 v ] | Samples: [ Reference2026 v ] | [Camera Settings] [Auto-Generate Starter] [Auto-Generate Mech-Only] [Save sidecar.json] [Clear]
 ```
+
+### CLI Arguments
+- `--folder <dir>` / `--robot <dir>`: Open a CAD folder directly on launch.
+- `--manifest <path>` / `--sidecar <path>`: Load explicit schema files on launch.
+- `--no-swerve`: When opening a CAD folder without an existing `sidecar.json`, auto-generate a **Mechanism-Only** starter sidecar (0 swerve modules) ready for `MechanismBench`.
 
 ### Opening Robot Folders
 - **Manual Path Entry**: Type or paste any relative or absolute path into the `CAD Folder:` box and click **Open**.
@@ -145,6 +150,8 @@ The top toolbar provides complete project loading, discovery, and saving operati
   2. 1-DOF Elevator mechanisms for all `prismatic` joints.
   3. 1-DOF Arm or Wrist mechanisms for all `revolute` / `continuous` joints (detecting turret/azimuth joints automatically).
   4. An IMU sensor bound to the base chassis link.
+- Clicking **Auto-Generate Mech-Only** seeds all non-swerve joints as mechanisms starting from CAN ID 1 with **0 swerve modules** and disabled bumpers—ideal for standalone mechanism CAD assemblies tested in **MechanismBench**.
+- To turn swerve off on an existing sidecar, uncheck **Swerve Drive Enabled** at the top of the Swerve Drive panel. That clears the module list (mechanism-only); checking it again in the same session restores your previous modules.
 - Provides an immediate, valid baseline with zero linter errors.
 
 ### Saving and Exporting
@@ -263,6 +270,7 @@ The right panel features a clean **three-line segmented navigation bar** giving 
 - **Line 1 (Kinematics & Actuation)**: `[ CAD Selection ]` `[ Swerve Drive ]` `[ Mechanisms ]`
 - **Line 2 (Linkages, Sensors & Vision)**: `[ Couplings ]` `[ Sensors ]` `[ Cameras & Vision ]`
 - **Line 3 (Covers & Calibrations)**: `[ Bumpers ]` `[ Nets ]` `[ Mass & Scale ]`
+- **Line 4 (Power)**: `[ Electrical / Battery ]`
 
 ### Unified Single-Control Numeric Sliders & Automatic Unit Conversion
 Every numeric parameter across all inspector panels uses a **single unified control widget** (no redundant side-by-side duplicate boxes):
@@ -351,6 +359,7 @@ When you select any link in the **CAD Hierarchy** tree or click **`[ CAD Selecti
     ```
 
 ### Swerve Drivetrain Panel
+- **Mechanism-Only Mode (0 Swerve Modules)**: Valid sidecars may have `0` swerve modules for mechanism-only CAD exports and **MechanismBench** testing. Use **Clear Swerve Modules (Switch to Mechanism-Only Mode)** to strip swerve from a sidecar, or **Create 4 Default Modules** to re-enable full-robot swerve.
 - **Chassis Link Binding**: Dropdown selecting the main robot frame/chassis link from the CAD manifest.
 - **COTS Module Presets**:
   - Swerve Drive Specialties: **MK4**, **MK4i**, **MK4n**, **MK5i**, **MK5n** (supporting **L1**, **L2**, and **L3** / **R1**, **R2**, **R3** gear ratios).
@@ -427,6 +436,7 @@ Configure arms, elevators, flywheels, intakes, wrists, turrets, and differential
   - Coulomb Friction ($N\cdot m$) and Viscous Damping ($N\cdot m \cdot s / rad$).
 - **Role-Specific Parameters**:
   - Flywheel: Rotor moment of inertia ($kg\cdot m^2$), shooter wheel mount offset ($X=\text{Right}, Y=\text{Up}, Z=\text{Front}$ in meters), and spin axis vector ($+X=\text{Right}, +Y=\text{Up}, +Z=\text{Front}$).
+  - Driven Rollers & Shafts (Flywheel & Intake): Per-shaft radius/length, surface material, **Compliance Stiffness** ($N/m^{1.5}$), **Solid Core Radius** ($m$, `0` = auto 45% impenetrable inner hub), and **High-RPM Centrifugal Wheel Expansion** (**Max Diameter Expansion** in $m$ and **Expansion Ref Speed** in $\text{RPM}$, with an outer expansion preview ring rendered in the 3D viewport). When an `intake` mechanism has `coulombFriction = 0` and `viscousDamping = 0`, the runtime seeds a baseline passive bearing/belt drag floor in Coast mode rather than allowing frictionless freewheeling.
   - Elevator: Drum radius ($m$), carriage mass ($kg$), constant spring assist force ($N$).
 
 ### Parametric FRC Bumpers Panel
@@ -557,6 +567,12 @@ Reconcile the difference between your theoretical CAD model weight and the real-
   - `Offset Z (Back [-] / Front [+]) (m)`
   - Updates center of mass and parallel-axis inertia without phantom collider shapes.
 - **Mode C (Individual Component Mass Overrides)**: Directly override the mass of specific individual links (e.g. fabricated parts differing from CAD). Individual overrides scale that link's rotational inertia proportionally ($I_{\text{new}} = I_{\text{cad}} \times (m_{\text{new}} / m_{\text{cad}})$) while leaving all other links governed by Mode A or raw CAD.
+
+### Electrical / Battery Panel
+Configure the robot's battery bus and regulated servo rail under `sidecar.electrical`:
+- **Battery Presets**: One-click buttons to switch between **`FRC Standard (12.6V, 0.023 ohm)`** and **`FTC Standard (12.0V, 0.120 ohm)`** (matching `BatteryModel::FRCStandard()` and `BatteryModel::FTCStandard()`).
+- **Battery Bus & Brownout**: Tune `openCircuitVoltage_V`, `internalResistance_Ohm`, `quiescentCurrent_A`, and Schmitt-trigger brownout thresholds (`brownoutWarning_V`, `brownoutShutoff_V`, `brownoutRecovery_V`).
+- **Regulated Servo Power Rail**: Configure `servoRailVoltage_V`, `servoRailCurrentLimit_A`, and `servoRailBuckEfficiency`.
 
 ### Nets & Flexible Covers Panel
 Model a fabric net or cover stretched over the robot (for example over the

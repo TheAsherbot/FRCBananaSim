@@ -70,6 +70,11 @@
 
 
 
+namespace FRCBananaSim::Interaction::Systems
+{
+    struct RollerContactScratch;
+}
+
 namespace FRCBananaSim::Robot
 
 {
@@ -171,6 +176,18 @@ namespace FRCBananaSim::Robot
         std::optional<DeviceSlotMap> deviceSlotMap;
         std::vector<Core::ECS::Core::Entity> ownedEntities; ///< Every entity Assemble created.
 
+        // Lazy-cached component entity sublists for zero-allocation 1 kHz ApplyInputs.
+        std::vector<Core::ECS::Core::Entity> cachedInputElevators;
+        std::vector<Core::ECS::Core::Entity> cachedInputArms;
+        std::vector<Core::ECS::Core::Entity> cachedInputDifferentials;
+        std::vector<Core::ECS::Core::Entity> cachedInputServos;
+        std::vector<Core::ECS::Core::Entity> cachedInputFlywheels;
+        std::size_t cachedInputOwnedCount = 0;
+
+        // Per-robot scratch storage for zero-alloc 200 Hz subshape & roller updates.
+        std::vector<Physics::Systems::PhysicsSystem::MutableSubShapePoseUpdate> scratchSubShapeUpdates;
+        std::shared_ptr<Interaction::Systems::RollerContactScratch> rollerScratch;
+
 
 
         // System Pointers in 8-Stage Order
@@ -195,8 +212,20 @@ namespace FRCBananaSim::Robot
         std::shared_ptr<Sensors::Systems::SensorSystem> sensorSystem;
 
         uint32_t slotIndex = 0;
+        // Block 8C environment: mechanisms off = drive-only worker.
+        // Elevator/mechanism/differential/flywheel/roller stages are
+        // skipped (links hold pose via JointKinematics, mass still
+        // counts); swerve + electrical always run.
+        bool mechanismsEnabled = true;
+        // Roster setup mode: chassis Jolt layer is SetupRobot
+        // (Ground only) and analytic roller contact is off, so
+        // start poses can overlap while configuring a match.
+        bool collisionEnabled = true;
         bool usesExternalPhysics = false;
         bool usesExternalFlightAero = false;
+        // True after Assemble() or after a Jolt physics step so CompositeMassSystem
+        // refreshes once per Jolt update rather than re-reading frozen bodies at 1 kHz.
+        bool compositeMassNeedsRefresh = true;
 
         bool isSuccess = false;
 
@@ -207,7 +236,16 @@ namespace FRCBananaSim::Robot
 
 
     /**
+     * @struct AssembleOptions
+     * @brief Optional behavioral overrides for specialized environments like MechanismBench.
+     */
+    struct AssembleOptions
+    {
+        bool pinRootKinematic = false; ///< Pin root/chassis link as BodyMotionType::Kinematic (zero gravity/recoil, active collisions)
+        bool disableSwerve = false;    ///< Skip SwerveDriveSystem creation even if 4 swerve modules exist
+    };
 
+    /**
      * @class RobotAssembler
 
      * @brief Programmatically constructs the complete robot entity hierarchy and 8-stage pipeline from Schema v1 data.
@@ -263,24 +301,16 @@ namespace FRCBananaSim::Robot
          */
 
         AssembledRobot Assemble(const Schema::RobotManifest& manifest,
-
             const Schema::RobotSidecar& sidecar,
-
             const Schema::MaterialLibrary& materials,
-
             const glm::vec3& worldSpawnPosition = glm::vec3(0.0f, 0.20f, 0.0f),
-
             const glm::quat& worldSpawnOrientation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f),
-
             const Calibration::CalibrationOverlay* calibration = nullptr,
-
             const Calibration::CalibrationSourceHashes* baseSourceHashes = nullptr,
-
             Physics::Systems::PhysicsSystem* externalPhysicsSystem = nullptr,
-
             uint32_t robotSlotIndex = 0,
-
-            Interaction::Systems::FlightAerodynamicsSystem* externalFlightAeroSystem = nullptr);
+            Interaction::Systems::FlightAerodynamicsSystem* externalFlightAeroSystem = nullptr,
+            const AssembleOptions& options = AssembleOptions{});
 
 
 
@@ -343,8 +373,20 @@ namespace FRCBananaSim::Robot
          *  rollerDt < 0 defaults to dt. */
         static void StepPrePhysicsPipeline(AssembledRobot& robot, double dt, double rollerDt = -1.0);
 
+        /** Stage 2..3c isolated pre-physics (Elev/Mech/Diff and optional JointKinematics + NetTransforms FK). */
+        static void StepPrePhysicsIsolatedPlant(AssembledRobot& robot, double dt, bool includeJointAndNetFk);
+
+        /** Stage 3c..6a shared-scene/Jolt pre-physics (attached subshapes, rollers, flywheel recoil, composite mass, swerve, electrical). */
+        static void StepPrePhysicsRollersAndDynamics(AssembledRobot& robot, double dt, double rollerDt);
+
         /** Advances stages 7b..8 (analytic roller finalization, post-Jolt joint FK, sensors). */
         static void StepPostPhysicsPipeline(AssembledRobot& robot, double dt, bool finalizeRollers = true);
+
+        /** Stage 7b shared-scene analytic roller finalization. */
+        static void FinalizeAnalyticRollers(AssembledRobot& robot);
+
+        /** Stage 7.5..8 isolated post-physics (post-Jolt JointKinematics + NetTransforms FK, sensors, refresh flag). */
+        static void StepPostPhysicsIsolated(AssembledRobot& robot, double dt, bool runPostJoltFk);
 
 
 

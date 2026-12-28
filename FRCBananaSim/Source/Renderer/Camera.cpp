@@ -4,10 +4,13 @@
  */
 
 #include "Renderer/Camera.h"
+#include "Renderer/GlApi.h"
 #include "Utils/Log.h"
 #include "Utils/DebugDraw.h"
 
+#if !FRCBANANASIM_USE_GLES
 #include <GLFW/glfw3.h>
+#endif
 #include <algorithm>
 #include <cmath>
 #include <glm/gtc/matrix_transform.hpp>
@@ -65,6 +68,10 @@ namespace FRCBananaSim::Renderer
 
     void Camera::ProcessInput(Input& input, float deltaTime)
     {
+#if FRCBANANASIM_USE_GLES
+        (void)input; (void)deltaTime;
+        return;
+#else
         // Capture cursor while right mouse button is held down; release when not
         bool isLookButtonDown = input.IsMouseButtonDown(GLFW_MOUSE_BUTTON_RIGHT);
         input.SetCursorCaptured(isLookButtonDown);
@@ -130,6 +137,7 @@ namespace FRCBananaSim::Renderer
         {
             position = orbitTarget - Front() * orbitDistance;
         }
+#endif
     }
 
     glm::mat4 Camera::GetViewMatrix() const

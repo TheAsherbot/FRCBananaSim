@@ -1,0 +1,246 @@
+{
+  "schemaVersion": "1.0.0",
+  "robotName": "Shooter SIm Test",
+  "units": "SI",
+  "coordinateSystem": "NWU",
+  "massSummary": {
+    "totalMass_kg": 3.156143,
+    "centerOfMass_m": [
+      0.0,
+      0.000392,
+      0.0
+    ]
+  },
+  "links": [
+    {
+      "name": "base_link",
+      "isRoot": true,
+      "mass_kg": 3.132011,
+      "centerOfMass_m": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "inertiaTensor_kgm2": {
+        "ixx": 0.018095078,
+        "iyy": 0.015890257,
+        "izz": 0.003183574,
+        "ixy": 0.0,
+        "ixz": 0.0,
+        "iyz": 0.0
+      },
+      "material": "steel_4140",
+      "visualMesh": "Meshes/base_link.glb",
+      "bodies": [
+        {
+          "name": "Body1",
+          "occurrence": "Bottom Roller:1",
+          "material": "steel_4140",
+          "mass_kg": 1.566005,
+          "aabb_m": [
+            [
+              -0.025,
+              -0.0508,
+              -0.094
+            ],
+            [
+              0.025,
+              0.0508,
+              -0.044
+            ]
+          ],
+          "meshNode": "base_link/Body1",
+          "isProxy": false
+        },
+        {
+          "name": "Body1",
+          "occurrence": "Top Roller:1",
+          "material": "steel_4140",
+          "mass_kg": 1.566005,
+          "aabb_m": [
+            [
+              -0.025,
+              -0.0508,
+              0.044
+            ],
+            [
+              0.025,
+              0.0508,
+              0.094
+            ]
+          ],
+          "meshNode": "base_link/Body1",
+          "isProxy": false
+        }
+      ],
+      "colliders": [
+        {
+          "name": "base_link_auto_box",
+          "type": "box",
+          "origin_m": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "rotation_quat": [
+            1.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "dimensions_m": [
+            0.05,
+            0.1016,
+            0.188
+          ],
+          "material": "steel_4140",
+          "role": "structure",
+          "source": "auto_box"
+        }
+      ],
+      "collisionGeometry": [
+        {
+          "name": "base_link_auto_box",
+          "type": "box",
+          "origin_m": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "rotation_quat": [
+            1.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "dimensions_m": [
+            0.05,
+            0.1016,
+            0.188
+          ],
+          "material": "steel_4140",
+          "role": "structure",
+          "source": "auto_box"
+        }
+      ]
+    },
+    {
+      "name": "component3",
+      "isRoot": false,
+      "mass_kg": 0.024132,
+      "centerOfMass_m": [
+        0.0,
+        0.0005,
+        -0.069
+      ],
+      "inertiaTensor_kgm2": {
+        "ixx": 4.7633e-05,
+        "iyy": 4.8415e-05,
+        "izz": 7.86e-07,
+        "ixy": 0.0,
+        "ixz": 0.0,
+        "iyz": 0.0
+      },
+      "material": "steel_4140",
+      "visualMesh": "Meshes/component3.glb",
+      "bodies": [
+        {
+          "name": "Body1",
+          "occurrence": "Component3:1",
+          "material": "steel_4140",
+          "mass_kg": 0.024132,
+          "aabb_m": [
+            [
+              -0.01,
+              0.0508,
+              -0.079
+            ],
+            [
+              0.01,
+              0.0518,
+              0.079
+            ]
+          ],
+          "meshNode": "component3/Body1",
+          "isProxy": false
+        }
+      ],
+      "colliders": [
+        {
+          "name": "component3_auto_box",
+          "type": "box",
+          "origin_m": [
+            0.0,
+            0.0005,
+            -0.069
+          ],
+          "rotation_quat": [
+            1.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "dimensions_m": [
+            0.02,
+            0.001,
+            0.138
+          ],
+          "material": "steel_4140",
+          "role": "structure",
+          "source": "auto_box"
+        }
+      ],
+      "collisionGeometry": [
+        {
+          "name": "component3_auto_box",
+          "type": "box",
+          "origin_m": [
+            0.0,
+            0.0005,
+            -0.069
+          ],
+          "rotation_quat": [
+            1.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "dimensions_m": [
+            0.02,
+            0.001,
+            0.138
+          ],
+          "material": "steel_4140",
+          "role": "structure",
+          "source": "auto_box"
+        }
+      ]
+    }
+  ],
+  "joints": [
+    {
+      "name": "Revolute 1",
+      "type": "revolute",
+      "parentLink": "base_link",
+      "childLink": "component3",
+      "origin_m": [
+        0.0,
+        0.0508,
+        0.069
+      ],
+      "axis": [
+        0.0,
+        -1.0,
+        0.0
+      ],
+      "limits": {
+        "hasLimits": false,
+        "lower": 0.0,
+        "upper": 0.0,
+        "unit": "rad",
+        "springFrequency_Hz": 40.0,
+        "springDampingRatio": 1.0
+      }
+    }
+  ]
+}

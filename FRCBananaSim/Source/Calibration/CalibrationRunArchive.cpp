@@ -113,6 +113,14 @@ namespace FRCBananaSim::Calibration
             if (outError) *outError = "Robot directory is empty.";
             return false;
         }
+        // ListRuns only surfaces v3 runs; refuse to archive anything else
+        // instead of writing a file that is silently invisible afterwards.
+        if (bundle.schemaVersion != "3.0.0")
+        {
+            if (outError) *outError = "Only v3 recording bundles can be archived (got schemaVersion '" +
+                                      bundle.schemaVersion + "').";
+            return false;
+        }
         const std::string safeTarget = SanitizeTargetId(targetId);
         const std::filesystem::path targetDir = robotDir / "calibration_runs" / safeTarget;
         std::error_code ec;

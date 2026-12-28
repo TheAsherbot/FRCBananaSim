@@ -2302,6 +2302,23 @@ namespace FRCBananaSim::Tests
                 TEST_EXPECT_TRUE(ctx, readAll(validPath).find("futureField") != std::string::npos);
                 TEST_EXPECT_TRUE(ctx, fs::exists(validPath + ".bak"));
                 TEST_EXPECT_FALSE(ctx, fs::exists(validPath + ".tmp"));
+
+                // Battery preset switching (FTC Standard vs FRC Standard) round-trips through sidecar.json
+                state.ApplyBatteryPreset(true);
+                TEST_EXPECT_TRUE(ctx, state.IsSidecarDirty());
+                TEST_EXPECT_NEAR(ctx, state.sidecar.electrical.openCircuitVoltageV, 12.0, 1e-6);
+                TEST_EXPECT_NEAR(ctx, state.sidecar.electrical.internalResistanceOhm, 0.120, 1e-6);
+                TEST_EXPECT_NEAR(ctx, state.sidecar.electrical.quiescentCurrentA, 0.35, 1e-6);
+                TEST_EXPECT_TRUE(ctx, state.SaveSidecar());
+
+                ConfiguratorState reloadedFtc;
+                TEST_EXPECT_TRUE(ctx, reloadedFtc.LoadCADFolder(dir.string()));
+                TEST_EXPECT_NEAR(ctx, reloadedFtc.sidecar.electrical.internalResistanceOhm, 0.120, 1e-6);
+                TEST_EXPECT_NEAR(ctx, reloadedFtc.sidecar.electrical.brownoutShutoffV, 7.0, 1e-6);
+
+                reloadedFtc.ApplyBatteryPreset(false);
+                TEST_EXPECT_NEAR(ctx, reloadedFtc.sidecar.electrical.openCircuitVoltageV, 12.6, 1e-6);
+                TEST_EXPECT_NEAR(ctx, reloadedFtc.sidecar.electrical.internalResistanceOhm, 0.023, 1e-6);
             }
             fs::remove_all(dir);
         }
