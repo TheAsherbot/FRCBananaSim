@@ -1167,6 +1167,7 @@ namespace FRCBananaSim::Physics
             if (rc.parts.empty()) continue;
 
             rc.chassisPos = glm::vec3(0.0f);
+            rc.chassisInvMass = 0.0f;
             if (const auto* cTc = scene.GetComponent<Core::ECS::Components::TransformComponent>(rc.chassisEntity))
             {
                 rc.chassisPos = cTc->position;
@@ -1181,11 +1182,15 @@ namespace FRCBananaSim::Physics
                 JPH::BodyLockRead lock(jolt.GetPhysicsSystem().GetBodyLockInterfaceNoLock(), rc.chassisBodyID);
                 if (lock.Succeeded())
                 {
-                    const JPH::RVec3 jcom = lock.GetBody().GetCenterOfMassPosition();
+                    const JPH::Body& body = lock.GetBody();
+                    const JPH::RVec3 jcom = body.GetCenterOfMassPosition();
                     rc.chassisPos = glm::vec3(
                         static_cast<float>(jcom.GetX()),
                         static_cast<float>(jcom.GetY()),
                         static_cast<float>(jcom.GetZ()));
+                    rc.chassisInvMass = body.IsDynamic()
+                        ? body.GetMotionProperties()->GetInverseMass()
+                        : 0.0f;
                 }
             }
 
@@ -1640,7 +1645,11 @@ namespace FRCBananaSim::Physics
                                 const float alpha = 1.5f * (1.0f - std::clamp(eComp, 0.0f, 0.99f)) /
                                                     std::max(std::abs(vn), 0.50f);
                                 const float cTotal = kLin * subDt + fSpring * alpha;
-                                const float denomN = 1.0f + cTotal * subDt * b.invMass;
+                                const float freeBallLenSq = (hasFloorSupport && n.y < 0.0f)
+                                    ? std::max(0.0f, 1.0f - n.y * n.y)
+                                    : 1.0f;
+                                const float effInvMassN = std::max(b.invMass * freeBallLenSq + rc.chassisInvMass, 1e-6f);
+                                const float denomN = 1.0f + cTotal * subDt * effInvMassN;
                                 const float fN = std::max(0.0f, (fSpring - cTotal * vn) / denomN);
                                 const float jn = fN * subDt;
                                 if (jn > 0.0f)
@@ -1661,6 +1670,10 @@ namespace FRCBananaSim::Physics
                                         b.omega += glm::cross(rArm, tDir * jt) * b.invInertia;
                                     }
                                     b.vel += imp * b.invMass;
+                                    if (hasFloorSupport && b.vel.y < 0.0f)
+                                    {
+                                        b.vel.y = 0.0f;
+                                    }
                                 }
                             }
                             else

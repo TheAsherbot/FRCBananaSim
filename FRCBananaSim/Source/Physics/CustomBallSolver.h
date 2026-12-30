@@ -219,6 +219,7 @@ namespace FRCBananaSim::Physics
             glm::vec3 chassisPos{ 0.0f };
             glm::vec3 chassisVel{ 0.0f };
             glm::vec3 chassisAngVel{ 0.0f };
+            float chassisInvMass = 0.0f;
             glm::vec3 aabbMin{ 0.0f };
             glm::vec3 aabbMax{ 0.0f };
             glm::vec3 reactionImpulse{ 0.0f };
