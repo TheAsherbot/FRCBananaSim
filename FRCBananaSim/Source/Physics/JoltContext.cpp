@@ -1602,9 +1602,39 @@ namespace FRCBananaSim::Physics
                 const JPH::Vec3 r1 = JPH::Vec3(c.contactPoint - b1->GetCenterOfMassPosition());
                 const JPH::Vec3 r2 = JPH::Vec3(c.contactPoint - b2->GetCenterOfMassPosition());
 
-                auto effectiveInvMass = [&](const JPH::Vec3& dir) -> float
+                auto supportedLinearFactor = [&](JPH::BodyID bid, const JPH::Vec3& pushDir) -> float
                 {
-                    float eff = invM1 + invM2;
+                    const uint32_t idx = bid.GetIndex();
+                    if (idx >= PhysicsConfig::maxBodies) return 1.0f;
+                    const auto& sup = contactListener->currSupportNormals[idx];
+                    if (sup.count == 0 || sup.bodyId != bid) return 1.0f;
+                    JPH::Vec3 freeDir = pushDir;
+                    for (int iter = 0; iter < 2; ++iter)
+                    {
+                        for (uint8_t k = 0; k < sup.count; ++k)
+                        {
+                            const float into = freeDir.Dot(sup.normals[k]);
+                            if (into < 0.0f)
+                            {
+                                freeDir -= into * sup.normals[k];
+                            }
+                        }
+                    }
+                    return std::clamp(freeDir.LengthSq(), 0.0f, 1.0f);
+                };
+
+                auto effectiveInvMass = [&](const JPH::Vec3& dir,
+                                            const JPH::Vec3& pushDir1,
+                                            const JPH::Vec3& pushDir2) -> float
+                {
+                    // When a light game piece is backed by an immovable Ground/NonMoving
+                    // support, clampBodySupport prevents it from accelerating into the
+                    // support normal. Projecting out the blocked component from invM
+                    // keeps the implicit Hunt-Crossley denominator physically accurate
+                    // so balls trapped under a chassis can support/beach the robot
+                    // instead of having their upward force artificially capped at ~20 N.
+                    float eff = invM1 * supportedLinearFactor(c.body1, pushDir1) +
+                                invM2 * supportedLinearFactor(c.body2, pushDir2);
                     if (dyn1)
                     {
                         const JPH::Vec3 rXu = r1.Cross(dir);
@@ -1632,7 +1662,7 @@ namespace FRCBananaSim::Physics
                                     std::max(std::abs(vRelN), 0.50f);
                 const float cEff = fSpring * alpha;
                 const float cTotal = kLin * deltaTime + cEff;
-                const float invMEffN = effectiveInvMass(c.normal);
+                const float invMEffN = effectiveInvMass(c.normal, -c.normal, c.normal);
                 const float denom = 1.0f + cTotal * deltaTime * invMEffN;
                 const float fN = std::max(0.0f, (fSpring - cTotal * vRelN) / denom);
                 const float jN = fN * deltaTime;
@@ -1647,7 +1677,7 @@ namespace FRCBananaSim::Physics
                     if (speedT > 1e-5f)
                     {
                         const JPH::Vec3 tHat = vRelT / speedT;
-                        const float invMEffT = effectiveInvMass(tHat);
+                        const float invMEffT = effectiveInvMass(tHat, tHat, -tHat);
                         const float jTStop = speedT / invMEffT;
                         const float jT = std::min(c.friction * jN, jTStop);
                         jTotal -= jT * tHat;

@@ -859,6 +859,109 @@ namespace FRCBananaSim::Tests
         runDrivingIntakeRetention(Physics::BallPhysicsMode::JoltLevel1);
         runDrivingIntakeRetention(Physics::BallPhysicsMode::CustomSolverLevel3);
 
+        // -----------------------------------------------------------------
+        // 7. Ball Beaching (Level 1 & Level 3)
+        // Verify that when balls are trapped underneath the robot belly pan,
+        // floor-backed Hunt-Crossley compliance supports the chassis weight,
+        // lifts the swerve wheels off the carpet (unloaded normalForce), and
+        // beaches the robot so it cannot drive away freely.
+        // -----------------------------------------------------------------
+        auto runBallBeaching = [&](Physics::BallPhysicsMode mode)
+        {
+            const char* label = (mode == Physics::BallPhysicsMode::CustomSolverLevel3)
+                ? "BallBeaching_Level3"
+                : "BallBeaching_Level1";
+            std::cout << "  -> " << label << "\n";
+
+            Core::SimulationWorld world;
+            TEST_EXPECT_TRUE(ctx, world.Initialize(true));
+            world.SetBallPhysicsMode(mode);
+
+            Core::RobotSlotConfig cfg;
+            cfg.enabled = true;
+            cfg.hasExplicitStartPose = true;
+            cfg.startXM = -2.0;
+            cfg.startYM = 0.0;
+            cfg.startHeadingDeg = 0.0;
+            cfg.enableTransports = false;
+
+            std::string err;
+            TEST_EXPECT_TRUE(ctx, world.AssembleRobotSlotFromData(
+                0, loader.GetManifest(), loader.GetSidecar(), loader.GetMaterials(), cfg, err));
+            auto* slot = world.GetSlot(0);
+            if (!slot) return;
+
+            Control::SimInputs inputs;
+            inputs.robotEnabled = true;
+            SetSwerveNeutral(inputs, 0.0, false);
+            world.SetSlotDirectInputs(0, inputs);
+            for (int i = 0; i < 10; ++i) world.Step(0.005);
+
+            // Lift chassis onto 4 balls underneath the belly pan (simulating driving off the bump onto balls)
+            auto* ct0 = world.GetScene().GetComponent<Core::ECS::Components::TransformComponent>(
+                slot->robot.chassisEntity);
+            auto* chassisRb = world.GetScene().GetComponent<Physics::Components::RigidBodyComponent>(
+                slot->robot.chassisEntity);
+            TEST_EXPECT_TRUE(ctx, ct0 != nullptr && chassisRb != nullptr && !chassisRb->bodyID.IsInvalid());
+            const glm::vec3 p0 = ct0->position;
+
+            auto& bi = world.GetJoltContext().GetBodyInterface();
+            bi.SetPositionAndRotation(
+                chassisRb->bodyID,
+                JPH::RVec3(p0.x, p0.y + 0.115f, p0.z),
+                JPH::Quat::sIdentity(),
+                JPH::EActivation::Activate);
+            bi.SetLinearAndAngularVelocity(chassisRb->bodyID, JPH::Vec3::sZero(), JPH::Vec3::sZero());
+
+            const Session::BallParams bp = MakeDefaultBallParams();
+            for (int ix = 0; ix < 2; ++ix)
+            {
+                for (int iz = 0; iz < 2; ++iz)
+                {
+                    const float xOff = (ix == 0) ? -0.22f : 0.22f;
+                    const float zOff = (iz == 0) ? -0.22f : 0.22f;
+                    world.SpawnFreeGamePiece(
+                        glm::vec3(p0.x + xOff, 0.0762f + 0.001f, p0.z + zOff),
+                        glm::vec3(0.0f), bp);
+                }
+            }
+
+            // Let the robot settle onto the 4 balls for 0.8s
+            for (int i = 0; i < 160; ++i) world.Step(0.005);
+
+            auto* ctSettled = world.GetScene().GetComponent<Core::ECS::Components::TransformComponent>(
+                slot->robot.chassisEntity);
+            const double settledY = ctSettled->position.y;
+            const double settledZ = ctSettled->position.z;
+            double totalNormalN = 0.0;
+            for (uint32_t m = 0; m < Control::SWERVE_MODULE_COUNT; ++m)
+            {
+                totalNormalN += slot->robot.swerveSystem->GetModel()->GetModule(m).GetState().contactState.normalForce;
+            }
+
+            // Attempt to drive forward at +8V for 0.6s while beached
+            SetSwerveNeutral(inputs, 8.0, false);
+            world.SetSlotDirectInputs(0, inputs);
+            for (int i = 0; i < 120; ++i) world.Step(0.005);
+
+            auto* ctEnd = world.GetScene().GetComponent<Core::ECS::Components::TransformComponent>(
+                slot->robot.chassisEntity);
+            const double endY = ctEnd->position.y;
+            const double travelZ = std::abs(ctEnd->position.z - settledZ);
+            std::cout << "     [" << label << "] settledY=" << settledY
+                      << " endY=" << endY
+                      << " totalWheelNormalN=" << totalNormalN
+                      << " travelZ=" << travelZ << "\n";
+
+            TEST_EXPECT_TRUE(ctx, settledY > 0.045);
+            TEST_EXPECT_TRUE(ctx, totalNormalN < 1.0);
+            TEST_EXPECT_TRUE(ctx, endY > 0.045);
+            TEST_EXPECT_TRUE(ctx, travelZ < 0.25);
+        };
+
+        runBallBeaching(Physics::BallPhysicsMode::JoltLevel1);
+        runBallBeaching(Physics::BallPhysicsMode::CustomSolverLevel3);
+
         std::cout << "[PASS] BallChassisContactTest\n";
     }
 }
