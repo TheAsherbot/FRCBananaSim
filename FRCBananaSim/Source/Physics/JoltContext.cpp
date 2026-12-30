@@ -1045,7 +1045,20 @@ namespace FRCBananaSim::Physics
             }
             else
             {
-                const JPH::Vec3 relVel = inBody2.GetLinearVelocity() - inBody1.GetLinearVelocity();
+                // Evaluate relative velocity at the contact point (including omega x r)
+                // so a rotating bumper corner scraping a wall or robot uses dynamic friction.
+                JPH::Vec3 relVel;
+                if (!inManifold.mRelativeContactPointsOn1.empty() &&
+                    !inManifold.mRelativeContactPointsOn2.empty())
+                {
+                    const JPH::RVec3 cp1 = inManifold.GetWorldSpaceContactPointOn1(0);
+                    const JPH::RVec3 cp2 = inManifold.GetWorldSpaceContactPointOn2(0);
+                    relVel = inBody2.GetPointVelocity(cp2) - inBody1.GetPointVelocity(cp1);
+                }
+                else
+                {
+                    relVel = inBody2.GetLinearVelocity() - inBody1.GetLinearVelocity();
+                }
                 if (relVel.LengthSq() < 0.0025f)
                 {
                     mu = props.staticFriction;

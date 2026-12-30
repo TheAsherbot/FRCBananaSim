@@ -5,6 +5,7 @@
 #include "Field/FieldSchema.h"
 #include "Game/AnalyticalLimelight.h"
 #include "Game/AssetDiscovery.h"
+#include "Game/GameCameras.h"
 #include "Game/GameInput.h"
 #include "Game/GameSettings.h"
 #include "Game/MatchFlow.h"
@@ -763,6 +764,61 @@ namespace FRCBananaSim::Tests
             const auto foundRes = FindGameResourcesDir({ std::filesystem::current_path() });
             TEST_EXPECT_TRUE(ctx, !foundRes.empty() && IsGameResourcesDir(foundRes));
             TEST_EXPECT_TRUE(ctx, FindGameResourcesDir({ std::filesystem::path("C:/nonexistent_banana_dir") }).empty());
+        }
+
+        // 8. Driver Station POV cameras: uniform 6' eye height, close to glass, always tracking robot
+        {
+            Field::FieldManifest fm;
+            fm.fieldLengthM = 16.5125835;
+            fm.fieldWidthM = 8.027269;
+            // Deliberately seed uneven heights and far-back X to verify enforcement
+            Field::AllianceStationPose s1; s1.camXM = -1.1; s1.camYM = 6.921; s1.camZM = 1.40;
+            Field::AllianceStationPose s2; s2.camXM = -0.95; s2.camYM = 5.093; s2.camZM = 1.70;
+            Field::AllianceStationPose s3; s3.camXM = -1.2; s3.camYM = 2.013; s3.camZM = 1.55;
+            fm.allianceStations["Blue1"] = s1;
+            fm.allianceStations["Blue2"] = s2;
+            fm.allianceStations["Blue3"] = s3;
+
+            GameCameras cams;
+            cams.Configure(fm);
+
+            const glm::vec3 robotA = glm::vec3(Field::FieldCoords::WpiNwuToEngine(
+                glm::dvec3(4.0, 2.5, 0.0), fm.fieldLengthM, fm.fieldWidthM));
+            const glm::vec3 robotB = glm::vec3(Field::FieldCoords::WpiNwuToEngine(
+                glm::dvec3(10.0, 6.5, 0.0), fm.fieldLengthM, fm.fieldWidthM));
+
+            float stationHeights[3]{};
+            for (int i = 0; i < 3; ++i)
+            {
+                cams.Select(static_cast<GameCameraMode>(i));
+                const GameCameraPose poseA = cams.Snap(robotA);
+                const glm::vec3 eyeA = CameraEye(poseA);
+                const glm::dvec3 eyeNwuA = Field::FieldCoords::EngineToWpiNwu(
+                    glm::dvec3(eyeA), fm.fieldLengthM, fm.fieldWidthM);
+                stationHeights[i] = static_cast<float>(eyeNwuA.z);
+
+                // Closer to the glass (~9.5" behind -0.097m acrylic) and at 6' driver eye height (1.73m)
+                TEST_EXPECT_NEAR(ctx, eyeNwuA.x, -0.34, 1e-4);
+                TEST_EXPECT_NEAR(ctx, eyeNwuA.z, 1.73, 1e-4);
+                TEST_EXPECT_NEAR(ctx, cams.FacingHeadingRad(), 0.0, 1e-6);
+
+                // Front vector must point straight at robotA (+0.30m height)
+                const glm::vec3 lookDirA = glm::normalize((robotA + glm::vec3(0.0f, 0.30f, 0.0f)) - eyeA);
+                const glm::vec3 camDirA = CameraFront(poseA.yawDeg, poseA.pitchDeg);
+                TEST_EXPECT_TRUE(ctx, glm::dot(lookDirA, camDirA) > 0.9999f);
+
+                // Moving robot to robotB: Update() keeps eye anchored behind glass and tracks robotB
+                GameCameraPose poseB = poseA;
+                for (int step = 0; step < 180; ++step)
+                    poseB = cams.Update(1.0 / 60.0, robotB);
+                const glm::vec3 eyeB = CameraEye(poseB);
+                TEST_EXPECT_NEAR(ctx, glm::length(eyeB - eyeA), 0.0, 1e-4);
+                const glm::vec3 lookDirB = glm::normalize((robotB + glm::vec3(0.0f, 0.30f, 0.0f)) - eyeB);
+                const glm::vec3 camDirB = CameraFront(poseB.yawDeg, poseB.pitchDeg);
+                TEST_EXPECT_TRUE(ctx, glm::dot(lookDirB, camDirB) > 0.9995f);
+            }
+            TEST_EXPECT_NEAR(ctx, stationHeights[0], stationHeights[1], 1e-5);
+            TEST_EXPECT_NEAR(ctx, stationHeights[1], stationHeights[2], 1e-5);
         }
         }
     }

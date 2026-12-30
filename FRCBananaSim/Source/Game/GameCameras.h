@@ -49,8 +49,9 @@ namespace FRCBananaSim::Game
     {
     public:
         // Reads the blue station camera poses from the field pack;
-        // stations the pack does not define fall back to the same
-        // behind-the-wall defaults FieldImport seeds.
+        // stations the pack does not define fall back to behind-the-glass
+        // driver eye defaults. All three driver stations share the same
+        // 6' person eye height and sit close to the glass.
         void Configure(const Field::FieldManifest& manifest);
 
         void Select(GameCameraMode mode) { mode_ = mode; }
@@ -59,26 +60,32 @@ namespace FRCBananaSim::Game
         const char* Name() const;
 
         // Desired pose for the active mode (follow modes track the
-        // robot, station modes are fixed).
+        // robot from fixed directions; station modes look from the
+        // fixed driver eye behind the glass toward the robot).
         GameCameraPose DesiredPose(glm::vec3 robotPosEngine) const;
 
         // Smoothly damped pose for this frame; transitions between
-        // cameras glide instead of cutting.
+        // cameras glide instead of cutting, while station modes keep
+        // the eye anchored behind the glass and turn toward the robot.
         GameCameraPose Update(double dtS, glm::vec3 robotPosEngine);
 
         // Jump straight to the desired pose (match reset / first
         // frame, where gliding across the field would be wrong).
         GameCameraPose Snap(glm::vec3 robotPosEngine);
 
-        // NWU heading the camera currently faces (0 = blue-to-red).
-        // GameApp feeds this to the field-centric drive reference so
-        // W always drives away from the camera.
+        // NWU heading the camera's field-centric reference faces (0 = blue-to-red).
+        // Driver station views keep the fixed blue-to-red alliance wall reference
+        // so W always drives downfield even as the driver's head tracks the robot.
         double FacingHeadingRad() const;
 
     private:
+        bool IsStationMode() const;
+
         GameCameraMode mode_ = GameCameraMode::FollowBlueToRed;
-        GameCameraPose stationPoses_[3];
+        glm::vec3 stationEyes_[3]{};
+        float stationFovs_[3]{ 60.0f, 60.0f, 60.0f };
         GameCameraPose current_;
+        double driveHeadingDeg_ = 0.0;
         bool initialized_ = false;
     };
 }

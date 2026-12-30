@@ -98,8 +98,19 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
         double a = numeratorA / lambda;
 
         // Longitudinal (X): Kx = kEff * (J_w / dt + D) / Lambda
-        result.stiffnessX = kEff * ((wheelAxleInertia / deltaTime) + driveElectricalDamping) / lambda;
+        const double axleDenom = (wheelAxleInertia / deltaTime) + driveElectricalDamping;
+        result.stiffnessX = kEff * axleDenom / lambda;
         result.interceptForce.x = (kEff * r * a) - (kBristle * bristleDeflection.x);
+
+        // Raw tire & free-axle terms for exact saturated slip-direction projection
+        result.rawStiffnessX = kEff;
+        result.bristleForceX = -kBristle * bristleDeflection.x;
+        result.wheelRadius = r;
+        result.wheelAxleDenom = axleDenom;
+        result.freeWheelLinearSpeed = (axleDenom > 1e-9)
+            ? (r * (((wheelAxleInertia * currentWheelSpin / deltaTime) + driveStallTorqueOffset) / axleDenom))
+            : (r * currentWheelSpin);
+        result.isAxleLocked = false;
 
         // Lateral (Y): match UpdateFrictionAndState's kBristleY = lateralFrictionRatio * kBristle
         // and cBristleY = sqrt(lateralFrictionRatio) * cBristle.
@@ -153,6 +164,12 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
         result.stiffnessX = kEff;
         result.interceptForce.x = -kBristle * bristleDeflection.x;
+        result.rawStiffnessX = kEff;
+        result.bristleForceX = -kBristle * bristleDeflection.x;
+        result.wheelRadius = params.wheelRadius;
+        result.wheelAxleDenom = 0.0;
+        result.freeWheelLinearSpeed = 0.0;
+        result.isAxleLocked = true;
 
         const double latRatio = std::max(1e-3, params.lateralFrictionRatio);
         if (std::abs(latRatio - 1.0) <= 1e-12)

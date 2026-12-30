@@ -621,9 +621,13 @@ namespace FRCBananaSim::Tests
                 JPH::RVec3 pos = jolt.GetBodyInterface().GetPosition(baseRb->bodyID);
                 JPH::RVec3 comPos = jolt.GetBodyInterface().GetCenterOfMassPosition(baseRb->bodyID);
                 JPH::Vec3 vel = jolt.GetBodyInterface().GetLinearVelocity(baseRb->bodyID);
-                // Body origin rests at ground level; Jolt COM is the
-                // base_link COM offset (+0.085 m) above it.
-                TEST_EXPECT_TRUE(ctx, comPos.GetY() >= 0.05 && comPos.GetY() <= 0.13);
+                // Body origin rests at ground level; Jolt COM is synced to
+                // the composite robot CG above it (via CompositeMassSystem).
+                auto* compMass = scene.GetComponent<Robot::Mechanisms::Components::CompositeMassComponent>(robot.chassisEntity);
+                const double expectedComY = compMass
+                    ? (pos.GetY() + static_cast<double>(compMass->compositeCenterOfMassEngine.y))
+                    : 0.085;
+                TEST_EXPECT_NEAR(ctx, comPos.GetY(), expectedComY, 0.01);
                 TEST_EXPECT_TRUE(ctx, pos.GetY() >= -0.03 && pos.GetY() <= 0.05);
                 TEST_EXPECT_TRUE(ctx, vel.Length() < 0.05f);
             }

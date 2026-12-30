@@ -152,27 +152,37 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
 
         if (!collector.mHits.empty())
         {
-            auto extractNormalNWU = [](const JPH::CollideShapeResult& hit) -> glm::vec3
+            // Outward normal of static geometry pushing the wheel out is -mPenetrationAxis.
+            // Reject vertical walls, posts, and downward-facing overhangs (Y < 0.20 in Engine
+            // frame, i.e., steeper than ~78.5 deg from horizontal) instead of flipping negative-Y
+            // normals inward into walls. Curbs (e.g., 3.34 cm edge with Y ~ 0.34) still pass.
+            constexpr float kMinGroundNormalY = 0.20f;
+            auto tryExtractNormalNWU = [](const JPH::CollideShapeResult& hit, glm::vec3& outNormalNWU) -> bool
             {
                 JPH::Vec3 groundNormalEng = -hit.mPenetrationAxis.NormalizedOr(JPH::Vec3(0.0f, 1.0f, 0.0f));
-                if (groundNormalEng.GetY() < 0.0f)
+                if (groundNormalEng.GetY() < kMinGroundNormalY)
                 {
-                    groundNormalEng = -groundNormalEng;
+                    return false;
                 }
                 glm::vec3 engNormal(groundNormalEng.GetX(), groundNormalEng.GetY(), groundNormalEng.GetZ());
                 glm::vec3 normalNWU = Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(engNormal);
                 float len = glm::length(normalNWU);
-                return (len > 1e-5f) ? (normalNWU / len) : glm::vec3(0.0f, 0.0f, 1.0f);
+                outNormalNWU = (len > 1e-5f) ? (normalNWU / len) : glm::vec3(0.0f, 0.0f, 1.0f);
+                return true;
             };
 
             const size_t hitCount = collector.mHits.size();
             std::array<glm::vec3, 16> stackNormals;
+            std::array<uint8_t, 16> stackValid;
             std::vector<glm::vec3> heapNormals;
+            std::vector<uint8_t> heapValid;
             if (hitCount > stackNormals.size())
             {
                 heapNormals.resize(hitCount);
+                heapValid.resize(hitCount);
             }
             glm::vec3* hitNormals = (hitCount <= stackNormals.size()) ? stackNormals.data() : heapNormals.data();
+            uint8_t* hitValid = (hitCount <= stackValid.size()) ? stackValid.data() : heapValid.data();
 
             glm::vec3 weightedNormal(0.0f);
             glm::vec3 firstPositiveNormal(0.0f, 0.0f, 1.0f);
@@ -184,7 +194,13 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
             {
                 const auto& hit = collector.mHits[idx];
                 const double depth = static_cast<double>(hit.mPenetrationDepth);
-                const glm::vec3 normalNWU = extractNormalNWU(hit);
+                glm::vec3 normalNWU(0.0f, 0.0f, 1.0f);
+                if (!tryExtractNormalNWU(hit, normalNWU))
+                {
+                    hitValid[idx] = 0;
+                    continue;
+                }
+                hitValid[idx] = 1;
                 hitNormals[idx] = normalNWU;
                 if (depth > 1e-6)
                 {
@@ -209,6 +225,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
                 double effectiveDepth = 0.0;
                 for (size_t idx = 0; idx < hitCount; ++idx)
                 {
+                    if (!hitValid[idx]) continue;
                     const double depth = static_cast<double>(collector.mHits[idx].mPenetrationDepth);
                     if (depth > 1e-6)
                     {

@@ -757,6 +757,7 @@ set(TEST_SOURCES
     FRCBananaSim/Source/Tools/MechanismBench/BenchPreset.cpp
     Tests/VR/VrCoreTests.cpp
     Tests/Game/GameControlsAndFlowTest.cpp
+    FRCBananaSim/Source/Game/GameCameras.cpp
     FRCBananaSim/Source/Game/GameInput.cpp
     FRCBananaSim/Source/Game/AnalyticalLimelight.cpp
     FRCBananaSim/Source/Game/RobotLogic/AutoAim.cpp

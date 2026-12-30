@@ -16,6 +16,7 @@
 #include <Jolt/Physics/Body/AllowedDOFs.h>
 #include <Jolt/Physics/Body/BodyLock.h>
 #include <Jolt/Physics/Body/MassProperties.h>
+#include <Jolt/Physics/Collision/Shape/OffsetCenterOfMassShape.h>
 #include <algorithm>
 
 namespace FRCBananaSim::Robot::Mechanisms::Systems
@@ -345,22 +346,96 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
         }
 
         // 4. Keep the Jolt chassis body momentum-consistent with the
-        // plant. The body is created with only the root link's mass and
-        // inertia, but contact impulses on it (balls, field, other
-        // robots) are ingested into the plant as velocity changes of the
-        // whole robot. With root-link-only mass, every ball impulse was
-        // amplified by compositeMass/rootMass (and yaw inertia was
-        // understated by even more), so balls trapped inside the robot
-        // could spin it up far beyond what their momentum allows. Push
-        // the composite mass and the composite inertia re-expressed
-        // about the body's own shape COM (root link COM offset).
+        // plant by aligning both its OffsetCenterOfMassShape COM and its
+        // mass/inertia with the composite robot CG. Without shifting Jolt's
+        // shape COM to the composite CG, Jolt lacks linear-angular coupling
+        // and generates spurious d x J torques whenever an impact hits the
+        // robot.
         if (joltContext && joltContext->IsInitialized() &&
             !chassisRb->bodyID.IsInvalid() && comp.totalMassKg > 0.0)
         {
+            JPH::BodyInterface& bi = joltContext->GetBodyInterface();
+            const JPH::BodyLockInterface& lockInterface =
+                joltContext->GetPhysicsSystem().GetBodyLockInterface();
+
+            const glm::vec3 targetComEng = comp.compositeCenterOfMassEngine;
+            const bool comNeedsUpdate = !comp.hasAppliedJoltCom ||
+                glm::length(targetComEng - comp.appliedJoltComEngine) > 1e-3f;
+
+            JPH::Vec3 liveBodyComEng(
+                chassisRb->centerOfMassOffset.x,
+                chassisRb->centerOfMassOffset.y,
+                chassisRb->centerOfMassOffset.z);
+
+            if (comNeedsUpdate)
+            {
+                JPH::RefConst<JPH::Shape> innerShape;
+                JPH::RVec3 oldOrigin = JPH::RVec3::sZero();
+                JPH::Quat oldRot = JPH::Quat::sIdentity();
+                JPH::Vec3 oldCom = JPH::Vec3::sZero();
+                JPH::Vec3 oldLinVel = JPH::Vec3::sZero();
+                JPH::Vec3 oldAngVel = JPH::Vec3::sZero();
+                bool isDynamic = false;
+
+                {
+                    JPH::BodyLockRead lock(lockInterface, chassisRb->bodyID);
+                    if (lock.Succeeded())
+                    {
+                        const JPH::Body& body = lock.GetBody();
+                        isDynamic = (body.GetMotionType() == JPH::EMotionType::Dynamic);
+                        if (isDynamic && body.GetShape() != nullptr)
+                        {
+                            const JPH::Shape* rootShape = body.GetShape();
+                            oldCom = rootShape->GetCenterOfMass();
+                            liveBodyComEng = oldCom;
+                            innerShape = (rootShape->GetSubType() == JPH::EShapeSubType::OffsetCenterOfMass)
+                                ? static_cast<const JPH::OffsetCenterOfMassShape*>(rootShape)->GetInnerShape()
+                                : rootShape;
+                            oldOrigin = body.GetPosition();
+                            oldRot = body.GetRotation();
+                            oldLinVel = body.GetLinearVelocity();
+                            oldAngVel = body.GetAngularVelocity();
+                        }
+                    }
+                }
+
+                if (isDynamic && innerShape != nullptr)
+                {
+                    const JPH::Vec3 targetComJolt(targetComEng.x, targetComEng.y, targetComEng.z);
+                    if ((targetComJolt - oldCom).LengthSq() > 1e-6f)
+                    {
+                        const JPH::Vec3 comShift = targetComJolt - innerShape->GetCenterOfMass();
+                        JPH::OffsetCenterOfMassShapeSettings comSettings(comShift, innerShape.GetPtr());
+                        auto comResult = comSettings.Create();
+                        if (comResult.IsValid())
+                        {
+                            const JPH::RefConst<JPH::Shape> newShape = comResult.Get();
+                            const JPH::Vec3 newCom = newShape->GetCenterOfMass();
+                            bi.SetShape(chassisRb->bodyID, newShape.GetPtr(), false, JPH::EActivation::DontActivate);
+                            bi.SetPositionAndRotation(chassisRb->bodyID, oldOrigin, oldRot, JPH::EActivation::DontActivate);
+                            const JPH::Vec3 worldComDelta = oldRot * (newCom - oldCom);
+                            const JPH::Vec3 newLinVel = oldLinVel + oldAngVel.Cross(worldComDelta);
+                            bi.SetLinearVelocity(chassisRb->bodyID, newLinVel);
+                            liveBodyComEng = newCom;
+                        }
+                    }
+                    comp.appliedJoltComEngine = glm::vec3(
+                        liveBodyComEng.GetX(), liveBodyComEng.GetY(), liveBodyComEng.GetZ());
+                    comp.hasAppliedJoltCom = true;
+                }
+            }
+            else
+            {
+                liveBodyComEng = JPH::Vec3(
+                    comp.appliedJoltComEngine.x,
+                    comp.appliedJoltComEngine.y,
+                    comp.appliedJoltComEngine.z);
+            }
+
             const glm::dmat3 inertiaAboutBodyCom = InertiaAboutPoint(
                 glm::dmat3(comp.compositeInertiaTensorEngine), comp.totalMassKg,
                 glm::dvec3(compositeCgEngine),
-                glm::dvec3(chassisRb->centerOfMassOffset));
+                glm::dvec3(liveBodyComEng.GetX(), liveBodyComEng.GetY(), liveBodyComEng.GetZ()));
             const glm::mat3 inertiaF(inertiaAboutBodyCom);
             bool changed = std::abs(comp.appliedJoltMassKg - comp.totalMassKg) > 1e-4;
             for (int c = 0; c < 3 && !changed; ++c)
@@ -369,9 +444,7 @@ namespace FRCBananaSim::Robot::Mechanisms::Systems
                         changed = true;
             if (changed)
             {
-                JPH::BodyLockWrite lock(
-                    joltContext->GetPhysicsSystem().GetBodyLockInterface(),
-                    chassisRb->bodyID);
+                JPH::BodyLockWrite lock(lockInterface, chassisRb->bodyID);
                 if (lock.Succeeded() &&
                     lock.GetBody().GetMotionType() == JPH::EMotionType::Dynamic)
                 {

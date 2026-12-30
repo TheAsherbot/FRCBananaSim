@@ -438,8 +438,9 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
                     glm::vec3 r = wheelContacts[i].contactPoint - chassisMotion.position;
                     glm::vec3 patchVel = chassisMotion.linearVelocity + glm::cross(chassisMotion.angularVelocity, r);
 
+                    const double un = static_cast<double>(glm::dot(patchVel, wheelContacts[i].surfaceNormal));
                     double normalForce = (config.tire.radialStiffness * wheelContacts[i].penetrationDepth) -
-                        (config.tire.radialDamping * glm::dot(patchVel, wheelContacts[i].surfaceNormal));
+                        (wheelContacts[i].normalStiffnessKn * un);
                     normalForce = std::max(0.0, normalForce);
 
                     const double reusedLoadFactor = (std::abs(normalForce - preSolveNormalForces[i]) == 0.0)

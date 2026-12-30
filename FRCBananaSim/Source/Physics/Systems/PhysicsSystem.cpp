@@ -164,52 +164,74 @@ namespace FRCBananaSim::Physics::Systems
             }
         }
 
+        uint16_t LookupMaterialTag(
+            const std::vector<std::pair<std::string, uint16_t>>* materialTags,
+            const std::string& matName,
+            uint16_t fallbackTag)
+        {
+            if (fallbackTag != 0 || !materialTags || matName.empty())
+            {
+                return fallbackTag;
+            }
+            for (const auto& kv : *materialTags)
+            {
+                if (kv.first == matName)
+                {
+                    return kv.second;
+                }
+            }
+            return 0u;
+        }
+
         void PopulateCompoundShapeSettings(
             JPH::CompoundShapeSettings* compoundSettings,
             const ColliderComponent& collider,
             uint32_t extraRoleFlags,
-            uint16_t subShapeTag)
+            uint16_t subShapeTag,
+            const std::vector<std::pair<std::string, uint16_t>>* materialTags = nullptr)
         {
             const uint32_t primaryFlags = collider.GetEffectiveRoleFlags() | extraRoleFlags;
+            const uint16_t primaryTag = LookupMaterialTag(materialTags, collider.materialName, subShapeTag);
             if (collider.shape == ColliderShape::ArcRamp)
             {
                 AddArcRampToCompound(compoundSettings,
                     collider.arcRadius, collider.arcSweepAngleDeg, collider.arcStartAngleDeg,
                     collider.arcWidth, collider.arcThickness, collider.arcAxis,
-                    collider.localOffset, collider.localRotation, primaryFlags, subShapeTag);
+                    collider.localOffset, collider.localRotation, primaryFlags, primaryTag);
             }
             else
             {
                 auto primarySettings = CreatePrimitiveShapeSettings(
                     collider.shape, collider.boxHalfExtents, collider.radius, collider.halfHeight,
-                    collider.hullPoints, primaryFlags, subShapeTag);
+                    collider.hullPoints, primaryFlags, primaryTag);
                 compoundSettings->AddShape(
                     JPH::Vec3(collider.localOffset.x, collider.localOffset.y, collider.localOffset.z),
                     JPH::Quat(collider.localRotation.x, collider.localRotation.y, collider.localRotation.z, collider.localRotation.w),
                     primarySettings,
-                    static_cast<uint32_t>(PackSubShapeUserData(primaryFlags, subShapeTag)));
+                    static_cast<uint32_t>(PackSubShapeUserData(primaryFlags, primaryTag)));
             }
 
             for (const auto& sub : collider.subColliders)
             {
                 const uint32_t subFlags = sub.GetEffectiveRoleFlags() | extraRoleFlags;
+                const uint16_t subTag = LookupMaterialTag(materialTags, sub.materialName, subShapeTag);
                 if (sub.shape == ColliderShape::ArcRamp)
                 {
                     AddArcRampToCompound(compoundSettings,
                         sub.arcRadius, sub.arcSweepAngleDeg, sub.arcStartAngleDeg,
                         sub.arcWidth, sub.arcThickness, sub.arcAxis,
-                        sub.localOffset, sub.localRotation, subFlags, subShapeTag);
+                        sub.localOffset, sub.localRotation, subFlags, subTag);
                 }
                 else
                 {
                     auto subSettings = CreatePrimitiveShapeSettings(
                         sub.shape, sub.boxHalfExtents, sub.radius, sub.halfHeight,
-                        sub.hullPoints, subFlags, subShapeTag);
+                        sub.hullPoints, subFlags, subTag);
                     compoundSettings->AddShape(
                         JPH::Vec3(sub.localOffset.x, sub.localOffset.y, sub.localOffset.z),
                         JPH::Quat(sub.localRotation.x, sub.localRotation.y, sub.localRotation.z, sub.localRotation.w),
                         subSettings,
-                        static_cast<uint32_t>(PackSubShapeUserData(subFlags, subShapeTag)));
+                        static_cast<uint32_t>(PackSubShapeUserData(subFlags, subTag)));
                 }
             }
         }
@@ -681,10 +703,43 @@ namespace FRCBananaSim::Physics::Systems
 
             auto* transform = &tRef;
             auto* collider = scene.GetComponent<ColliderComponent>(entity);
+            auto* piece = scene.GetComponent<Interaction::Components::GamePieceComponent>(entity);
+
+            std::string effMat = rigidBody->materialName;
+            if (effMat.empty() && collider && collider->isGround)
+            {
+                effMat = "bilinear_carpet";
+            }
+            else if (effMat.empty() && piece != nullptr)
+            {
+                effMat = "game_piece_foam";
+            }
+
+            // Collect per-subcollider material overrides (e.g. virtual bumpers with
+            // "bumper_fabric" on base_link) into reserved sub-shape tags 1..63.
+            std::vector<std::pair<std::string, uint16_t>> subMaterialTags;
+            if (collider)
+            {
+                auto registerSubMat = [&](const std::string& matName)
+                {
+                    if (matName.empty() || matName == effMat || subMaterialTags.size() >= 63) return;
+                    for (const auto& kv : subMaterialTags)
+                    {
+                        if (kv.first == matName) return;
+                    }
+                    subMaterialTags.emplace_back(matName, static_cast<uint16_t>(subMaterialTags.size() + 1));
+                };
+                registerSubMat(collider->materialName);
+                for (const auto& sub : collider->subColliders)
+                {
+                    registerSubMat(sub.materialName);
+                }
+            }
 
             // Create (or reuse) immutable collision shape
             JPH::RefConst<JPH::Shape> shape;
-            const bool canShareShape = (collider != nullptr) && !rigidBody->useMutableCompound && (shapeCache_ != nullptr);
+            const bool canShareShape = (collider != nullptr) && !rigidBody->useMutableCompound &&
+                subMaterialTags.empty() && (shapeCache_ != nullptr);
             uint64_t shapeHash = 0;
             bool cacheHit = false;
             if (canShareShape)
@@ -721,7 +776,9 @@ namespace FRCBananaSim::Physics::Systems
                     {
                         compoundSettings = new JPH::StaticCompoundShapeSettings();
                     }
-                    PopulateCompoundShapeSettings(compoundSettings.GetPtr(), *collider, 0u, 0u);
+                    PopulateCompoundShapeSettings(
+                        compoundSettings.GetPtr(), *collider, 0u, 0u,
+                        subMaterialTags.empty() ? nullptr : &subMaterialTags);
 
                     auto result = compoundSettings->Create();
                     if (result.IsValid())
@@ -907,7 +964,6 @@ namespace FRCBananaSim::Physics::Systems
 
             rigidBody->bodyID = body->GetID();
             rigidBody->appliedUseCCD = rigidBody->useCCD;
-            auto* piece = scene.GetComponent<Interaction::Components::GamePieceComponent>(entity);
             if (piece)
             {
                 piece->bodyID = rigidBody->bodyID;
@@ -918,15 +974,6 @@ namespace FRCBananaSim::Physics::Systems
                         static_cast<float>(piece->spec.complianceK),
                         static_cast<float>(std::clamp(piece->spec.restitutionE, 0.0, 1.0)));
                 }
-            }
-            std::string effMat = rigidBody->materialName;
-            if (effMat.empty() && collider && collider->isGround)
-            {
-                effMat = "bilinear_carpet";
-            }
-            else if (effMat.empty() && piece != nullptr)
-            {
-                effMat = "game_piece_foam";
             }
             if (!effMat.empty())
             {
@@ -964,6 +1011,15 @@ namespace FRCBananaSim::Physics::Systems
                         debugInfo.name = "static_" + std::to_string(entity);
                 }
                 joltContext.RegisterBodyDebugInfo(rigidBody->bodyID, debugInfo);
+                for (const auto& kv : subMaterialTags)
+                {
+                    SubShapeOverride ov;
+                    ov.kind = debugInfo.kind;
+                    ov.robotSlot = debugInfo.robotSlot;
+                    ov.name = debugInfo.name;
+                    ov.materialName = kv.first;
+                    joltContext.RegisterSubShapeOverride(rigidBody->bodyID, kv.second, ov);
+                }
             }
             // Explicitly marked resting field pieces spawn asleep so
             // hundreds of grid-packed balls don't jitter on load;
