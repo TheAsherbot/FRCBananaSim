@@ -225,7 +225,7 @@ namespace FRCBananaSim::Tests
             {
                 const auto& t = rebuilt.matchTiming;
                 TEST_EXPECT_NEAR(ctx, t.postAutoGraceS, 5.0, 1e-6);
-                TEST_EXPECT_NEAR(ctx, MatchFlow::TotalDurationS(t), 155.0, 1e-6);
+                TEST_EXPECT_NEAR(ctx, MatchFlow::TotalDurationS(t), 165.0, 1e-6);
 
                 // Auto (0..20s): driver CAN drive in Auto
                 TEST_EXPECT_TRUE(ctx, MatchFlow::IsAutonomous(t, 10.0));
@@ -242,9 +242,14 @@ namespace FRCBananaSim::Tests
                 TEST_EXPECT_FALSE(ctx, MatchFlow::IsAutoGrace(t, 25.1));
                 TEST_EXPECT_TRUE(ctx, MatchFlow::DriverControlAllowed(t, 25.1));
 
-                // End of match (155.0s): driver locked out
-                TEST_EXPECT_TRUE(ctx, MatchFlow::IsFinished(t, 155.0));
-                TEST_EXPECT_FALSE(ctx, MatchFlow::DriverControlAllowed(t, 155.0));
+                // End Game (135..165s, 30s): still active at 155.0s, finished at 165.0s
+                TEST_EXPECT_EQ(ctx, MatchFlow::PhaseLabel(t, 155.0), std::string("End Game"));
+                TEST_EXPECT_FALSE(ctx, MatchFlow::IsFinished(t, 155.0));
+                TEST_EXPECT_TRUE(ctx, MatchFlow::DriverControlAllowed(t, 155.0));
+
+                // End of match (165.0s): driver locked out
+                TEST_EXPECT_TRUE(ctx, MatchFlow::IsFinished(t, 165.0));
+                TEST_EXPECT_FALSE(ctx, MatchFlow::DriverControlAllowed(t, 165.0));
             }
         }
 

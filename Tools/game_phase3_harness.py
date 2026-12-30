@@ -194,7 +194,7 @@ int main()
     {
         auto hud = hudAt();
         Check("hud_auto_phase", hud.phase == "Auto", hud.phase);
-        Check("hud_auto_game_timer", Game::FormatClock(hud.gameRemainingS) == "2:35",
+        Check("hud_auto_game_timer", Game::FormatClock(hud.gameRemainingS) == "2:45",
               Game::FormatClock(hud.gameRemainingS));
         Check("hud_auto_shift_timer", Game::FormatClock(hud.shiftRemainingS) == "0:20",
               Game::FormatClock(hud.shiftRemainingS));
@@ -247,10 +247,12 @@ int main()
     Check("shift2_blue_hub_scores", dropIntoBlueHub(mc.MatchElapsedS()) == 1);
     Check("shift2_blue_light_lit",
           mc.Scoring().IndicatorLit(m.indicatorLights[0], 70.0));
-    // End Game (135..155): both active, final scoring.
+    // End Game (135..165, 30s): both active, final scoring.
     advanceTo(145.0);
     Check("endgame_phase", hudAt().phase == "End Game", hudAt().phase);
     Check("endgame_blue_hub_scores", dropIntoBlueHub(mc.MatchElapsedS()) == 1);
+    advanceTo(160.0);
+    Check("endgame_still_active_160", hudAt().phase == "End Game", hudAt().phase);
     Check("final_blue_score", mc.Scoring().BlueScore() == 5,
           std::to_string(mc.Scoring().BlueScore()));
     Check("final_red_score", mc.Scoring().RedScore() == 0);

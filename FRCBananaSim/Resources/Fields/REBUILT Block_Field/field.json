@@ -85943,7 +85943,7 @@
       },
       {
         "activeAlliance": "Both",
-        "endS": 155.0,
+        "endS": 165.0,
         "name": "End Game",
         "phase": "Teleop",
         "pointsMultiplier": 1.0,
@@ -85951,7 +85951,7 @@
         "zoneTypeFilter": ""
       }
     ],
-    "teleopDurationS": 130.0
+    "teleopDurationS": 140.0
   },
   "mirrorPlanes": [
     {
