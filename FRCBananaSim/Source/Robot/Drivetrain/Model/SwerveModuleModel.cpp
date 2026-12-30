@@ -742,12 +742,14 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
             coupledEmfV = driveMotor.GetBackEmfConstantKe() * cEff * state.steerVelocity;
         }
 
-        // 3. Locked axle stick check (grounded only; off-ground wheels coast/brake smoothly)
+        // 3. Locked axle stick check (grounded and near-stationary contact patch only;
+        // do not hard-lock wheelVelocity=0 when the chassis is actively moving across the ground).
         bool isAxleStick = false;
         if (normalForce > 1e-3 &&
             std::abs(driveCommand.demand) < 1e-4 && driveCommand.neutralMode == Control::NeutralMode::Brake &&
             std::abs(coupledEmfV) < 0.05 &&
-            (std::abs(state.wheelVelocity) < 0.05 || (std::abs(patchUx) < 0.02 && std::abs(state.wheelVelocity) < 0.15)))
+            ((std::abs(state.wheelVelocity) < 0.05 && std::abs(patchUx) < 0.05) ||
+             (std::abs(patchUx) < 0.02 && std::abs(state.wheelVelocity) < 0.15)))
         {
             isAxleStick = true;
         }
@@ -834,8 +836,9 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
                 // Exact directional derivative df_x/d(omega) of radial-return friction
                 // f_x = -mu*N * s_x / |s| is mu*N * r * s_y^2 / |s|^3 (zero in pure longitudinal slip).
                 const double slipSpeed = std::max(0.05, rawSlipSpeed);
+                const double muSlip = tireModel.CalculateEffectiveFrictionWithLoadFactor(slipSpeed, loadFactor);
                 const double sy = static_cast<double>(slipVel.y);
-                const double kSlide = (mu * normalForce * sy * sy) / (slipSpeed * slipSpeed * slipSpeed);
+                const double kSlide = (muSlip * normalForce * sy * sy) / (slipSpeed * slipSpeed * slipSpeed);
                 const double satDenom = (jAxle / deltaTime) + totalDriveDamping + (r * r * kSlide);
                 const double fIntercept = fTangential.x - (kSlide * r * state.wheelVelocity);
                 const double satFreeVel =

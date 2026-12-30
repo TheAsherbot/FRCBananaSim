@@ -38,6 +38,8 @@ namespace FRCBananaSim::Robot::Mechanisms::Components
         // it would double-count every mechanism link.
         double appliedJoltMassKg = 0.0;
         glm::mat3 appliedJoltInertiaEngine = glm::mat3(0.0f);
+        glm::vec3 appliedJoltComEngine = { 0.0f, 0.0f, 0.0f };
+        bool hasAppliedJoltCom = false;
     };
 
     /** Inertia tensor about a point offset from the composite CG, via the

@@ -157,6 +157,13 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
             double f0[3];
             double J[3][6];
             double scale;
+            double rawStiffnessX;
+            double bristleForceX;
+            double freeWheelLinearSpeed;
+            double wheelRadius;
+            double wheelAxleDenom;
+            bool isAxleLocked;
+            bool saturated;
             glm::vec3 eX;
             glm::vec3 eY;
             glm::vec3 eZ;
@@ -173,6 +180,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
             modSolves[i].hasGroundContact = wheelContacts[i].hasContact;
             modSolves[i].active = wheelContacts[i].hasContact;
             modSolves[i].scale = 1.0;
+            modSolves[i].saturated = false;
             if (!modSolves[i].hasGroundContact)
             {
                 continue;
@@ -226,6 +234,12 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
 
             modSolves[i].muX = wheelContacts[i].muX;
             modSolves[i].muY = wheelContacts[i].muY;
+            modSolves[i].rawStiffnessX = wheelContacts[i].tangentialStiffness.rawStiffnessX;
+            modSolves[i].bristleForceX = wheelContacts[i].tangentialStiffness.bristleForceX;
+            modSolves[i].freeWheelLinearSpeed = wheelContacts[i].tangentialStiffness.freeWheelLinearSpeed;
+            modSolves[i].wheelRadius = wheelContacts[i].tangentialStiffness.wheelRadius;
+            modSolves[i].wheelAxleDenom = wheelContacts[i].tangentialStiffness.wheelAxleDenom;
+            modSolves[i].isAxleLocked = wheelContacts[i].tangentialStiffness.isAxleLocked;
         }
 
         double x[6] = { 0.0 };
@@ -394,27 +408,83 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
                 double normX = fxTrial / limitX;
                 double normY = fyTrial / limitY;
                 const double satTrialSq = normX * normX + normY * normY;
-                const double targetScale = (satTrialSq > 1.0) ? (1.0 / std::sqrt(satTrialSq)) : 1.0;
 
-                if (satTrialSq <= 1.0 && modSolves[i].scale == 1.0)
+                if (satTrialSq <= 1.0)
                 {
+                    if ((modSolves[i].saturated || modSolves[i].scale != 1.0) && pass < 7)
+                    {
+                        modSolves[i].saturated = false;
+                        modSolves[i].scale = 1.0;
+                        modSolves[i].K[0] = modSolves[i].KOrig[0];
+                        modSolves[i].K[1] = modSolves[i].KOrig[1];
+                        modSolves[i].f0[0] = modSolves[i].f0Orig[0];
+                        modSolves[i].f0[1] = modSolves[i].f0Orig[1];
+                        needsAnotherPass = true;
+                    }
                     continue;
                 }
+
+                // Tire is saturated (slipping). When raw tire/axle parameters are provided,
+                // project using the true contact-patch stiffness (rawStiffnessX == kEff) and
+                // saturated axle speed rather than scaling the unsaturated Schur-complement Kx
+                // (~0.29 * kEff) against Ky (= 1.0 * kEff), which otherwise skews friction
+                // ~20-30 degrees toward lateral drag during combined slip.
+                double targetKx = modSolves[i].KOrig[0];
+                double targetF0x = modSolves[i].f0Orig[0];
+                double targetScale = 1.0 / std::sqrt(satTrialSq);
+
+                if (modSolves[i].rawStiffnessX > 1e-9)
+                {
+                    double wheelSurfSpeed = 0.0;
+                    if (!modSolves[i].isAxleLocked && modSolves[i].wheelAxleDenom > 1e-9)
+                    {
+                        const double fxEst = modSolves[i].saturated
+                            ? std::clamp(modSolves[i].f0[0] - (modSolves[i].K[0] * ux), -limitX, limitX)
+                            : std::clamp(fxTrial * targetScale, -limitX, limitX);
+                        const double r = modSolves[i].wheelRadius;
+                        wheelSurfSpeed = modSolves[i].freeWheelLinearSpeed -
+                            ((r * r * fxEst) / modSolves[i].wheelAxleDenom);
+                    }
+                    const double rawF0x = (modSolves[i].rawStiffnessX * wheelSurfSpeed) + modSolves[i].bristleForceX;
+                    const double fxRaw = rawF0x - (modSolves[i].rawStiffnessX * ux);
+                    const double satRawSq = (fxRaw / limitX) * (fxRaw / limitX) +
+                                            (fyTrial / limitY) * (fyTrial / limitY);
+                    if (satRawSq > 1.0)
+                    {
+                        targetScale = 1.0 / std::sqrt(satRawSq);
+                        targetKx = modSolves[i].rawStiffnessX;
+                        targetF0x = rawF0x;
+                    }
+                }
+
+                const double newK0 = targetKx * targetScale;
+                const double newK1 = modSolves[i].KOrig[1] * targetScale;
+                const double newF00 = targetF0x * targetScale;
+                const double newF01 = modSolves[i].f0Orig[1] * targetScale;
 
                 double fxApplied = modSolves[i].f0[0] - (modSolves[i].K[0] * ux);
                 double fyApplied = modSolves[i].f0[1] - (modSolves[i].K[1] * uy);
                 const double satAppliedSq = (fxApplied / limitX) * (fxApplied / limitX) +
                                             (fyApplied / limitY) * (fyApplied / limitY);
 
-                bool needsScaleUpdate = (satAppliedSq > (1.01 * 1.01)) ||
+                const double fxTarget = newF00 - (newK0 * ux);
+                const double fyTarget = newF01 - (newK1 * uy);
+                const double forceDiffSq = (fxTarget - fxApplied) * (fxTarget - fxApplied) +
+                                           (fyTarget - fyApplied) * (fyTarget - fyApplied);
+                const double limitRef = std::max(limitX, limitY);
+
+                bool needsScaleUpdate = !modSolves[i].saturated ||
+                    (satAppliedSq > (1.01 * 1.01)) ||
+                    (forceDiffSq > (0.01 * limitRef) * (0.01 * limitRef)) ||
                     (std::abs(targetScale - modSolves[i].scale) > 0.01 * std::max(targetScale, modSolves[i].scale));
                 if (needsScaleUpdate && pass < 7)
                 {
+                    modSolves[i].saturated = true;
                     modSolves[i].scale = targetScale;
-                    modSolves[i].K[0] = modSolves[i].KOrig[0] * targetScale;
-                    modSolves[i].K[1] = modSolves[i].KOrig[1] * targetScale;
-                    modSolves[i].f0[0] = modSolves[i].f0Orig[0] * targetScale;
-                    modSolves[i].f0[1] = modSolves[i].f0Orig[1] * targetScale;
+                    modSolves[i].K[0] = newK0;
+                    modSolves[i].K[1] = newK1;
+                    modSolves[i].f0[0] = newF00;
+                    modSolves[i].f0[1] = newF01;
                     needsAnotherPass = true;
                 }
             }

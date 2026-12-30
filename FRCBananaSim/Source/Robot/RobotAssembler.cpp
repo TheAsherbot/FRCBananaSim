@@ -517,34 +517,36 @@ namespace FRCBananaSim::Robot
 
             if (isBallastTarget)
             {
+                const double mOld = effectiveMass;
+                const glm::dvec3 oldComNWU = linkComNWU;
                 double mBallast = sidecar.massReconciliation.unmodeledBallast.massKg;
                 glm::dvec3 rBallastNWU = sidecar.massReconciliation.unmodeledBallast.offsetM;
 
                 // Reconcile center of mass: c_new = (m0 * c0 + mb * rb) / (m0 + mb)
-                double totalMass = effectiveMass + mBallast;
+                double totalMass = mOld + mBallast;
                 if (totalMass > 1e-9)
                 {
-                    linkComNWU = (effectiveMass * linkComNWU + mBallast * rBallastNWU) / totalMass;
+                    linkComNWU = (mOld * oldComNWU + mBallast * rBallastNWU) / totalMass;
                 }
                 effectiveMass = totalMass;
                 rb.mass = static_cast<float>(effectiveMass);
 
-                // Reconcile inertia via parallel-axis point-mass contribution in NWU:
-                // I_ballast = m_b * ( (r.r)*I - r * r^T )
-                double rSq = glm::dot(rBallastNWU, rBallastNWU);
-                glm::dmat3 iBallastNWU(
-                    mBallast * (rSq - rBallastNWU.x * rBallastNWU.x),
-                    mBallast * (-rBallastNWU.x * rBallastNWU.y),
-                    mBallast * (-rBallastNWU.x * rBallastNWU.z),
-                    mBallast * (-rBallastNWU.y * rBallastNWU.x),
-                    mBallast * (rSq - rBallastNWU.y * rBallastNWU.y),
-                    mBallast * (-rBallastNWU.y * rBallastNWU.z),
-                    mBallast * (-rBallastNWU.z * rBallastNWU.x),
-                    mBallast * (-rBallastNWU.z * rBallastNWU.y),
-                    mBallast * (rSq - rBallastNWU.z * rBallastNWU.z)
-                );
-
-                inertiaNWU += iBallastNWU;
+                // Shift existing link inertia from oldComNWU to new linkComNWU and add
+                // ballast parallel-axis contribution about new linkComNWU.
+                auto parallelAxis = [](double m, const glm::dvec3& d) -> glm::dmat3
+                {
+                    const double dSq = glm::dot(d, d);
+                    return glm::dmat3(
+                        m * (dSq - d.x * d.x), m * (-d.x * d.y), m * (-d.x * d.z),
+                        m * (-d.y * d.x), m * (dSq - d.y * d.y), m * (-d.y * d.z),
+                        m * (-d.z * d.x), m * (-d.z * d.y), m * (dSq - d.z * d.z)
+                    );
+                };
+                if (hasInertia && mOld > 1e-9)
+                {
+                    inertiaNWU += parallelAxis(mOld, oldComNWU - linkComNWU);
+                }
+                inertiaNWU += parallelAxis(mBallast, rBallastNWU - linkComNWU);
                 hasInertia = true;
             }
 
@@ -561,13 +563,15 @@ namespace FRCBananaSim::Robot
 
             if (isBumperTarget)
             {
+                const double mOld = effectiveMass;
+                const glm::dvec3 oldComNWU = linkComNWU;
                 double mBumper = sidecar.bumpers.massKg;
                 glm::dvec3 rBumperNWU = Schema::RobotSchemaLoader::ConvertRobotFrameToNWU(sidecar.bumpers.offsetM);
 
-                double totalMass = effectiveMass + mBumper;
+                double totalMass = mOld + mBumper;
                 if (totalMass > 1e-9)
                 {
-                    linkComNWU = (effectiveMass * linkComNWU + mBumper * rBumperNWU) / totalMass;
+                    linkComNWU = (mOld * oldComNWU + mBumper * rBumperNWU) / totalMass;
                 }
                 effectiveMass = totalMass;
                 rb.mass = static_cast<float>(effectiveMass);
@@ -583,21 +587,22 @@ namespace FRCBananaSim::Robot
 
                 glm::dmat3 iBumperBodyNWU = Schema::RobotSchemaLoader::ConvertRobotFrameInertiaToNWU(iBumperBodyRobot);
 
-                // Parallel axis contribution from offset in NWU
-                double rSq = glm::dot(rBumperNWU, rBumperNWU);
-                glm::dmat3 iBumperParallelNWU(
-                    mBumper * (rSq - rBumperNWU.x * rBumperNWU.x),
-                    mBumper * (-rBumperNWU.x * rBumperNWU.y),
-                    mBumper * (-rBumperNWU.x * rBumperNWU.z),
-                    mBumper * (-rBumperNWU.y * rBumperNWU.x),
-                    mBumper * (rSq - rBumperNWU.y * rBumperNWU.y),
-                    mBumper * (-rBumperNWU.y * rBumperNWU.z),
-                    mBumper * (-rBumperNWU.z * rBumperNWU.x),
-                    mBumper * (-rBumperNWU.z * rBumperNWU.y),
-                    mBumper * (rSq - rBumperNWU.z * rBumperNWU.z)
-                );
-
-                inertiaNWU += (iBumperBodyNWU + iBumperParallelNWU);
+                // Shift existing link inertia from oldComNWU to new linkComNWU and add
+                // bumper parallel-axis contribution about new linkComNWU.
+                auto parallelAxis = [](double m, const glm::dvec3& d) -> glm::dmat3
+                {
+                    const double dSq = glm::dot(d, d);
+                    return glm::dmat3(
+                        m * (dSq - d.x * d.x), m * (-d.x * d.y), m * (-d.x * d.z),
+                        m * (-d.y * d.x), m * (dSq - d.y * d.y), m * (-d.y * d.z),
+                        m * (-d.z * d.x), m * (-d.z * d.y), m * (dSq - d.z * d.z)
+                    );
+                };
+                if (hasInertia && mOld > 1e-9)
+                {
+                    inertiaNWU += parallelAxis(mOld, oldComNWU - linkComNWU);
+                }
+                inertiaNWU += (iBumperBodyNWU + parallelAxis(mBumper, rBumperNWU - linkComNWU));
                 hasInertia = true;
             }
 
@@ -2361,7 +2366,9 @@ namespace FRCBananaSim::Robot
                 const glm::vec3 basePos = chassisTc->position;
                 const glm::quat baseRot = chassisTc->rotation;
                 const glm::quat invBaseRot = glm::inverse(baseRot);
-                uint16_t nextTag = 1;
+                // Reserve tags 1..63 for root body's own per-subcollider material overrides
+                // (e.g. virtual bumpers with "bumper_fabric" on base_link).
+                uint16_t nextTag = 64;
 
                 auto attachPart = [&](Core::ECS::Core::Entity ent, Physics::ContactDiag::BodyKind kind,
                                       const std::string& name, uint32_t extraRoleFlags)

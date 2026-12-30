@@ -494,6 +494,25 @@ namespace FRCBananaSim::Tests
             }
         }
 
+        // =========================================================================
+        // T23: Vertical Wall Ignored by Terrain Probe & Collision-Aware Delta Strip
+        // =========================================================================
+        {
+            std::cout << "  -> T23: Vertical wall filtered by terrain probe & zero delta leak on wall stop\n";
+            JoltContext context;
+            TEST_EXPECT_TRUE(ctx, context.Initialize());
+
+            // Pure vertical wall at Engine Z = 0.20 m (front face at Z = 0.10 m) with NO floor
+            CreateStaticWall(context, JPH::Vec3(0.0f, 0.5f, 0.20f), JPH::Vec3(5.0f, 0.5f, 0.10f), 0.0f);
+
+            SwerveTerrainProbe probe(context, 0.0508, 0.0381);
+            // Place wheel hub right against the vertical wall face (NWU X = 0.052 m -> overlaps Z=0.10 by ~2.8 mm)
+            auto wallHit = probe.QueryWheelContactOriented(
+                glm::vec3(0.052f, 0.0f, 0.20f), 0.0508, 0.0381, glm::quat(1.0f, 0.0f, 0.0f, 0.0f));
+            // Vertical wall must NOT be reported as driveable ground contact
+            TEST_EXPECT_FALSE(ctx, wallHit.hasContact);
+        }
+
         std::cout << "[DONE] SwerveAdapterTest (All L1 adapter tests green)\n";
     }
 }

@@ -31,9 +31,19 @@ namespace FRCBananaSim::Robot::Drivetrain::Model
      */
     struct EffectiveTireStiffness
     {
-        double stiffnessX = 0.0;      ///< Effective longitudinal stiffness Kx (N / (m/s)).
+        double stiffnessX = 0.0;      ///< Effective longitudinal stiffness Kx (N / (m/s)) after axle elimination.
         double stiffnessY = 0.0;      ///< Effective lateral stiffness Ky (N / (m/s)).
         glm::vec2 interceptForce{ 0.0, 0.0 }; ///< Intercept force vector f0 (N).
+
+        // Un-eliminated longitudinal tire/axle terms used when the tire saturates (slips),
+        // so the chassis solver projects the true contact-patch slip vector onto the friction
+        // ellipse instead of over-weighting lateral slip by Ky / Kx (~3.5x).
+        double rawStiffnessX = 0.0;        ///< Raw longitudinal tire stiffness kEff (N / (m/s)).
+        double bristleForceX = 0.0;        ///< Elastic bristle term -kBristle * z_x (N).
+        double freeWheelLinearSpeed = 0.0; ///< r * omega_free (m/s) under motor torque without tire force.
+        double wheelRadius = 0.0;          ///< Tire rolling radius r (m).
+        double wheelAxleDenom = 0.0;       ///< J_axle / dt + D_total (N*m / (rad/s)).
+        bool isAxleLocked = false;         ///< True when axle is locked (Brake/stick hold).
     };
 
     /**

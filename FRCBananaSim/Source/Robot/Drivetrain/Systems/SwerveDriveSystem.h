@@ -117,8 +117,11 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
         // Midpoint velocity error correction vector between Jolt and model (NWU)
         glm::vec3 velocityDeltaLin{ 0.0f };
         glm::vec3 velocityDeltaAng{ 0.0f };
+        glm::vec3 lastWrittenMidLinVelNWU{ 0.0f };
+        glm::vec3 lastWrittenMidAngVelNWU{ 0.0f };
         glm::vec3 outerStartLinVelNWU{ 0.0f };
         glm::vec3 outerStartAngVelNWU{ 0.0f };
+        bool hasWrittenMidVel = false;
         bool awaitingJoltStep = false;
         bool isInitialized = false;
         bool hasAnyModuleEntities_ = true;

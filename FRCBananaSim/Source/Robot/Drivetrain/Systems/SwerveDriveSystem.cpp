@@ -124,8 +124,11 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
     {
         velocityDeltaLin = glm::vec3(0.0f);
         velocityDeltaAng = glm::vec3(0.0f);
+        lastWrittenMidLinVelNWU = glm::vec3(0.0f);
+        lastWrittenMidAngVelNWU = glm::vec3(0.0f);
         outerStartLinVelNWU = glm::vec3(0.0f);
         outerStartAngVelNWU = glm::vec3(0.0f);
+        hasWrittenMidVel = false;
         awaitingJoltStep = false;
 
         Entity chassisEntity = ResolveChassisEntity();
@@ -176,8 +179,18 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
         auto* chassisTransform = scene.GetComponent<TransformComponent>(chassisEntity);
         auto* chassisRb = scene.GetComponent<RigidBodyComponent>(chassisEntity);
 
-        if (!chassisComp || !chassisTransform || !chassisRb || chassisComp->drivetrainModel)
+        if (!chassisComp || !chassisTransform || !chassisRb)
         {
+            return;
+        }
+        if (chassisComp->drivetrainModel)
+        {
+            if (defaultProbe && !chassisRb->bodyID.IsInvalid())
+            {
+                defaultProbe->SetIgnoredBody(chassisRb->bodyID);
+                lastIgnoredBodyID_ = chassisRb->bodyID;
+            }
+            isInitialized = true;
             return;
         }
 
@@ -281,6 +294,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
                 glm::quat rotEngineQuat{ 1.0f, 0.0f, 0.0f, 0.0f };
                 glm::vec3 linVelEngine{ 0.0f };
                 glm::vec3 angVelEngine{ 0.0f };
+                glm::vec3 bodyComEngine = chassisRb->centerOfMassOffset;
 
                 if (chassisRb->motionType == BodyMotionType::Kinematic ||
                     chassisRb->motionType == BodyMotionType::Static)
@@ -300,6 +314,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
                         const JPH::Quat jq = body->GetRotation();
                         const JPH::Vec3 jv = body->GetLinearVelocity();
                         const JPH::Vec3 ja = body->GetAngularVelocity();
+                        const JPH::Vec3 jCom = body->GetShape()->GetCenterOfMass();
                         posEngine = glm::vec3(
                             static_cast<float>(jp.GetX()),
                             static_cast<float>(jp.GetY()),
@@ -307,6 +322,7 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
                         rotEngineQuat = glm::quat(jq.GetW(), jq.GetX(), jq.GetY(), jq.GetZ());
                         linVelEngine = glm::vec3(jv.GetX(), jv.GetY(), jv.GetZ());
                         angVelEngine = glm::vec3(ja.GetX(), ja.GetY(), ja.GetZ());
+                        bodyComEngine = glm::vec3(jCom.GetX(), jCom.GetY(), jCom.GetZ());
                     }
                     else
                     {
@@ -331,11 +347,45 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
                 const glm::vec3 compositeCgNWU = compMass
                     ? compMass->compositeCenterOfMassNWU : glm::vec3(0.0f);
                 const glm::vec3 bodyComNWU = Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(
-                    chassisRb->centerOfMassOffset);
+                    bodyComEngine);
                 const glm::mat3 rotMatNWU = glm::mat3_cast(rotNWU);
                 posNWU += rotMatNWU * compositeCgNWU;
                 linVelNWU += glm::cross(angVelNWU,
                     rotMatNWU * (compositeCgNWU - bodyComNWU));
+
+                // Collision-aware midpoint delta restoration:
+                // In free motion, Jolt preserves lastWrittenMid*VelNWU and adding
+                // velocityDelta restores exact midpoint integration accuracy.
+                // When a Jolt contact/impact altered the body's velocity (imp != 0),
+                // strip any component of velocityDelta that pushes back against the
+                // collision impulse so stale pre-collision momentum does not leak
+                // into walls, obstacles, or other robots.
+                if (hasWrittenMidVel)
+                {
+                    const glm::vec3 impLin = linVelNWU - lastWrittenMidLinVelNWU;
+                    const float impLinSq = glm::dot(impLin, impLin);
+                    if (impLinSq > 1e-8f)
+                    {
+                        const glm::vec3 nImp = impLin / std::sqrt(impLinSq);
+                        const float opposed = glm::dot(velocityDeltaLin, nImp);
+                        if (opposed < 0.0f)
+                        {
+                            velocityDeltaLin -= opposed * nImp;
+                        }
+                    }
+
+                    const glm::vec3 impAng = angVelNWU - lastWrittenMidAngVelNWU;
+                    const float impAngSq = glm::dot(impAng, impAng);
+                    if (impAngSq > 1e-8f)
+                    {
+                        const glm::vec3 nImpAng = impAng / std::sqrt(impAngSq);
+                        const float opposedAng = glm::dot(velocityDeltaAng, nImpAng);
+                        if (opposedAng < 0.0f)
+                        {
+                            velocityDeltaAng -= opposedAng * nImpAng;
+                        }
+                    }
+                }
 
                 // Fold in stored delta to maintain continuous momentum across external collisions
                 linVelNWU += velocityDeltaLin;
@@ -370,11 +420,18 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
 
                 // Plant midpoint velocity is at the composite CG; Jolt
                 // SetLinearAndAngularVelocity expects the Jolt body COM
-                // velocity. Convert between the two reference points.
+                // velocity. Convert between the two reference points using
+                // the live Jolt shape COM.
+                glm::vec3 bodyComEngine = chassisRb->centerOfMassOffset;
+                if (const JPH::Body* body = joltContext->GetPhysicsSystem().GetBodyLockInterfaceNoLock().TryGetBody(chassisRb->bodyID))
+                {
+                    const JPH::Vec3 jCom = body->GetShape()->GetCenterOfMass();
+                    bodyComEngine = glm::vec3(jCom.GetX(), jCom.GetY(), jCom.GetZ());
+                }
                 const glm::vec3 compositeCgNWU = compMass
                     ? compMass->compositeCenterOfMassNWU : glm::vec3(0.0f);
                 const glm::vec3 bodyComNWU = Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(
-                    chassisRb->centerOfMassOffset);
+                    bodyComEngine);
                 const glm::mat3 rotMatNWU = glm::mat3_cast(finalState.orientation);
                 const glm::vec3 bodyComVelNWU = midLinVelNWU - glm::cross(midAngVelNWU,
                     rotMatNWU * (compositeCgNWU - bodyComNWU));
@@ -389,6 +446,9 @@ namespace FRCBananaSim::Robot::Drivetrain::Systems
                     JPH::Vec3 joltLin(midLinVelEng.x, midLinVelEng.y, midLinVelEng.z);
                     JPH::Vec3 joltAng(midAngVelEng.x, midAngVelEng.y, midAngVelEng.z);
                     bodyInterface.SetLinearAndAngularVelocity(chassisRb->bodyID, joltLin, joltAng);
+                    lastWrittenMidLinVelNWU = midLinVelNWU;
+                    lastWrittenMidAngVelNWU = midAngVelNWU;
+                    hasWrittenMidVel = true;
                 }
                 else
                 {

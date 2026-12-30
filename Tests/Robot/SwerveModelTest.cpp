@@ -796,6 +796,51 @@ namespace FRCBananaSim::Tests
             TEST_EXPECT_TRUE(ctx, yawAt10MsScrub < yawAt10MsNoScrub);
         }
 
+        // =========================================================================
+        // T29: Saturated Combined Slip Direction Parity (Chassis Solver vs Tire Model)
+        // =========================================================================
+        {
+            std::cout << "  -> T29: Saturated combined slip direction parity\n";
+            SwerveDrivetrainConfig cfg = SwerveDrivetrainConfig::CreateMK5nR3Reference();
+            SwerveDrivetrainModel model(cfg);
+            FlatCarpetTerrain terrain;
+
+            // Start chassis moving sideways (+Y = 0.7 m/s) and forward (+X = 0.7 m/s)
+            // while wheels point straight along +X and spin fast (+3.0 m/s surface speed),
+            // forcing heavy combined longitudinal (sx ~ -2.3 m/s) + lateral (sy = +0.7 m/s) slip.
+            auto snap = model.CaptureSnapshot();
+            snap.chassisMotion.linearVelocity = glm::vec3(0.7f, 0.7f, 0.0f);
+            model.RestoreSnapshot(snap);
+            for (int i = 0; i < 4; ++i)
+            {
+                auto& ms = model.GetModule(i).GetState();
+                ms.steerAngle = 0.0;
+                ms.wheelVelocity = 3.0 / cfg.tire.wheelRadius;
+            }
+
+            SimInputs driveIn;
+            driveIn.robotEnabled = true;
+            for (int i = 0; i < 4; ++i)
+            {
+                driveIn.motorCommands[Robot::DeviceSlotMap::SteerSlot(i)].mode = MotorControlMode::Voltage;
+                driveIn.motorCommands[Robot::DeviceSlotMap::SteerSlot(i)].demand = 0.0;
+                driveIn.motorCommands[Robot::DeviceSlotMap::DriveSlot(i)].mode = MotorControlMode::Voltage;
+                driveIn.motorCommands[Robot::DeviceSlotMap::DriveSlot(i)].demand = 12.0;
+            }
+
+            const glm::vec3 vBefore = model.GetChassisState().linearVelocity;
+            model.Step(0.001, driveIn, terrain, 1, true);
+            const glm::vec3 vAfter = model.GetChassisState().linearVelocity;
+            const double ax = (vAfter.x - vBefore.x) / 0.001;
+            const double ay = (vAfter.y - vBefore.y) / 0.001;
+
+            // True slip vector is roughly (-2.3, +0.7) -> force ratio |Fx / Fy| should be ~3.0x
+            // (previously ~1.1x when SwerveChassisSolver scaled unsaturated Kx against Ky).
+            TEST_EXPECT_TRUE(ctx, ax > 0.0);
+            TEST_EXPECT_TRUE(ctx, ay < 0.0);
+            TEST_EXPECT_TRUE(ctx, (ax / std::abs(ay)) > 2.2);
+        }
+
         std::cout << "[DONE] SwerveModelTest\n";
     }
 }

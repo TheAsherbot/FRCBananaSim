@@ -141,6 +141,8 @@ FieldBodies CreateFieldColliderBodies(
         JPH::BodyID id = bi.CreateAndAddBody(
             settings, JPH::EActivation::DontActivate);
         if (!id.IsInvalid()) {
+            jolt.RegisterBodyMaterial(
+                id, c.material.empty() ? std::string("polycarbonate") : c.material);
             jolt.RegisterBodyDebugInfo(id,
                 {ContactDiag::BodyKind::Field, -1,
                  c.name.empty() ? std::string("field") : c.name});
@@ -176,6 +178,7 @@ void RemoveFieldColliderBodies(JoltContext& jolt,
         for (auto id : list) {
             if (id.IsInvalid()) continue;
             jolt.UnregisterOneWayBody(id);
+            jolt.UnregisterBodyMaterial(id);
             jolt.UnregisterBodyDebugInfo(id);
             bi.RemoveBody(id);
             bi.DestroyBody(id);
