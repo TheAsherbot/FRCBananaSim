@@ -31,13 +31,24 @@ namespace FRCBananaSim::Game::RobotLogic
         // speed in 0.75 s. Estimate: tuned feel value.
         double maxAccelMps2 = 6.0;
         double maxAngularAccelRadPerSec2 = 12.0;
+        struct ActualMotion
+        {
+            double vxNwuMps = 0.0;
+            double vyNwuMps = 0.0;
+            double omegaRadPerSec = 0.0;
+        };
+
         // headingRad: robot yaw in field frame (gyro). dt is the plant
-        // step the command will be held for. Fills steer/drive motor
+        // step the command will be held for. When actualMotion is provided,
+        // releasing or reversing after a wall stop drops stale slewed command
+        // momentum immediately to the robot's real velocity so the robot
+        // never keeps driving into the wall. Fills steer/drive motor
         // commands in inputs; leaves mechanism slots untouched.
         void Apply(const GameActions& a, double headingRad,
                    const Robot::Schema::RobotSidecar& sidecar,
                    const Control::SimOutputs& outputs,
-                   Control::SimInputs& inputs, double dt);
+                   Control::SimInputs& inputs, double dt,
+                   const ActualMotion* actualMotion = nullptr);
         // Zero the slewed command (match restart / teleport).
         void Reset();
     private:

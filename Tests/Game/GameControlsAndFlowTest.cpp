@@ -20,6 +20,9 @@
 #include "Renderer/Camera.h"
 #include "Renderer/Input.h"
 #include "Robot/LinkFrame.h"
+#include "Robot/DeviceSlotMap.h"
+#include "Robot/Schema/MaterialLibrary.h"
+#include "Robot/Schema/RobotSidecarSerializer.h"
 #include "Robot/Mechanisms/Components/ArmComponent.h"
 #include "Robot/Mechanisms/Components/FlywheelComponent.h"
 #include "VR/VrTypes.h"
@@ -513,8 +516,10 @@ namespace FRCBananaSim::Tests
                         inp.dsAttached = true;
                         inp.allianceStation = Control::AllianceStation::Blue2;
                         if (slot->robot.dispatcher) slot->robot.dispatcher->SeedInputLimits(inp);
-                        drive.Apply(act, slot->outputs.gyroYaw, slot->loadedSidecar, slot->outputs, inp, dt);
                         const auto cw = Robot::LinkFrame::GetWorld(scene, slot->robot.chassisEntity, &world.GetJoltContext());
+                        const RobotLogic::DriveModule::ActualMotion actualMotion{
+                            cw.linearVelocity.z, cw.linearVelocity.x, slot->outputs.gyroYawRate };
+                        drive.Apply(act, slot->outputs.gyroYaw, slot->loadedSidecar, slot->outputs, inp, dt, &actualMotion);
                         const glm::dvec3 posNwu = Field::FieldCoords::EngineToWpiNwu(glm::dvec3(cw.position), fl, fw);
                         est = limelight.Update(simT, { posNwu.x, posNwu.y, 0.0 }, slot->outputs.gyroYaw);
                         if (simT >= nextSolve)
@@ -819,6 +824,49 @@ namespace FRCBananaSim::Tests
             }
             TEST_EXPECT_NEAR(ctx, stationHeights[0], stationHeights[1], 1e-5);
             TEST_EXPECT_NEAR(ctx, stationHeights[1], stationHeights[2], 1e-5);
+        }
+
+        // 9. DriveModule wall-stop slew unstick + low wall/bumper friction pairs
+        {
+            Robot::Schema::RobotSidecar sc;
+            sc.swerve.wheelRadiusM = 0.0508;
+            sc.swerve.driveGearRatio = 5.27;
+            sc.swerve.steerGearRatio = 26.091;
+            sc.swerve.modules.resize(4);
+            sc.swerve.modules[0].posM = { -0.25, 0.0,  0.31 };
+            sc.swerve.modules[1].posM = {  0.25, 0.0,  0.31 };
+            sc.swerve.modules[2].posM = { -0.25, 0.0, -0.31 };
+            sc.swerve.modules[3].posM = {  0.25, 0.0, -0.31 };
+
+            RobotLogic::DriveModule dm;
+            Control::SimOutputs out{};
+            Control::SimInputs inp{};
+            GameActions fwd{};
+            fwd.driveForward = 1.0;
+            // Ramp up in open space to 4.5 m/s
+            for (int i = 0; i < 200; ++i)
+            {
+                const RobotLogic::DriveModule::ActualMotion act{ 4.3, 0.0, 0.0 };
+                dm.Apply(fwd, 0.0, sc, out, inp, 0.005, &act);
+            }
+            const double fwdDemand = inp.motorCommands[Robot::DeviceSlotMap::DriveSlot(0)].demand;
+            TEST_EXPECT_TRUE(ctx, fwdDemand > 50.0);
+
+            // Hit wall (actual velocity drops to 0) and immediately reverse -> demand must NOT stay positive
+            GameActions rev{};
+            rev.driveForward = -1.0;
+            const RobotLogic::DriveModule::ActualMotion stopped{ 0.0, 0.0, 0.0 };
+            dm.Apply(rev, 0.0, sc, out, inp, 0.005, &stopped);
+            const double revDemandFirstTick = inp.motorCommands[Robot::DeviceSlotMap::DriveSlot(0)].demand;
+            TEST_EXPECT_TRUE(ctx, revDemandFirstTick < 0.0);
+
+            // Low glancing friction for bumper/steel vs polycarbonate walls & carpet
+            Robot::Schema::MaterialLibrary mats;
+            const auto wallPair = mats.ResolveContactProperties("bumper_fabric", "polycarbonate");
+            TEST_EXPECT_TRUE(ctx, wallPair.staticFriction <= 0.20);
+            TEST_EXPECT_TRUE(ctx, wallPair.dynamicFriction <= 0.16);
+            const auto carpetPair = mats.ResolveContactProperties("bumper_fabric", "bilinear_carpet");
+            TEST_EXPECT_TRUE(ctx, carpetPair.staticFriction <= 0.20);
         }
         }
     }

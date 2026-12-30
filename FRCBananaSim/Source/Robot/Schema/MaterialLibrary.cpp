@@ -52,9 +52,11 @@ namespace FRCBananaSim::Robot::Schema
         // Game Piece Foam on Black Neoprene (Shooter Flywheel Traction)
         RegisterMaterialPair({ "neoprene_black", "game_piece_foam", 1.20, 1.05, 0.22, 0.0 });
 
-        // Bumper Fabric on Polycarbonate / Aluminum (Robot Collisions)
-        RegisterMaterialPair({ "bumper_fabric", "polycarbonate", 0.55, 0.45, 0.10, 0.0 });
-        RegisterMaterialPair({ "bumper_fabric", "aluminum_6061", 0.50, 0.42, 0.08, 0.0 });
+        // Bumper Fabric on Polycarbonate / Aluminum / Carpet (Robot Wall & Floor Glancing)
+        RegisterMaterialPair({ "bumper_fabric", "polycarbonate", 0.18, 0.14, 0.12, 0.0 });
+        RegisterMaterialPair({ "bumper_fabric", "aluminum_6061", 0.22, 0.18, 0.10, 0.0 });
+        RegisterMaterialPair({ "bumper_fabric", "bilinear_carpet", 0.18, 0.14, 0.02, 0.0 });
+        RegisterMaterialPair({ "steel_4140", "polycarbonate", 0.22, 0.18, 0.10, 0.0 });
     }
 
     bool MaterialLibrary::LoadFromFile(const std::string& filepath)

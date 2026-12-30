@@ -1115,20 +1115,6 @@ namespace FRCBananaSim::Game
                 fieldManifest.matchTiming, matchElapsedS);
             inputs.dsAttached = true;
             inputs.allianceStation = Control::AllianceStation::Blue2;
-            // Per-slot current limits from the sidecar (same seeding
-            // Playground/Main do before driving the plant directly).
-            if (slot->robot.dispatcher)
-                slot->robot.dispatcher->SeedInputLimits(inputs);
-            if (driverAllowed)
-            {
-                drive.Apply(effective, slot->outputs.gyroYaw, slot->loadedSidecar,
-                            slot->outputs, inputs, dt);
-            }
-            else
-            {
-                Control::ClearMotorDemands(inputs);
-            }
-
             // True pose/velocity from the plant (engine -> NWU).
             const auto chassisWorld = Robot::LinkFrame::GetWorld(
                 scene, slot->robot.chassisEntity, &world.GetJoltContext());
@@ -1138,6 +1124,21 @@ namespace FRCBananaSim::Game
                 chassisWorld.linearVelocity.z,
                 chassisWorld.linearVelocity.x,
                 chassisWorld.linearVelocity.y };
+            // Per-slot current limits from the sidecar (same seeding
+            // Playground/Main do before driving the plant directly).
+            if (slot->robot.dispatcher)
+                slot->robot.dispatcher->SeedInputLimits(inputs);
+            if (driverAllowed)
+            {
+                const RobotLogic::DriveModule::ActualMotion actualMotion{
+                    chassisVelNwu.x, chassisVelNwu.y, slot->outputs.gyroYawRate };
+                drive.Apply(effective, slot->outputs.gyroYaw, slot->loadedSidecar,
+                            slot->outputs, inputs, dt, &actualMotion);
+            }
+            else
+            {
+                Control::ClearMotorDemands(inputs);
+            }
             AnalyticalLimelight::Estimate bestEst;
             for (auto& ll : limelights)
             {

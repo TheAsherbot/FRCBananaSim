@@ -418,17 +418,33 @@
     {
       "materialA": "bumper_fabric",
       "materialB": "polycarbonate",
-      "staticFriction": 0.55,
-      "dynamicFriction": 0.45,
-      "restitution": 0.10,
+      "staticFriction": 0.18,
+      "dynamicFriction": 0.14,
+      "restitution": 0.12,
       "rollingResistance": 0.0
     },
     {
       "materialA": "bumper_fabric",
       "materialB": "aluminum_6061",
-      "staticFriction": 0.50,
-      "dynamicFriction": 0.42,
-      "restitution": 0.08,
+      "staticFriction": 0.22,
+      "dynamicFriction": 0.18,
+      "restitution": 0.10,
+      "rollingResistance": 0.0
+    },
+    {
+      "materialA": "bumper_fabric",
+      "materialB": "bilinear_carpet",
+      "staticFriction": 0.18,
+      "dynamicFriction": 0.14,
+      "restitution": 0.02,
+      "rollingResistance": 0.0
+    },
+    {
+      "materialA": "steel_4140",
+      "materialB": "polycarbonate",
+      "staticFriction": 0.22,
+      "dynamicFriction": 0.18,
+      "restitution": 0.10,
       "rollingResistance": 0.0
     },
     {
