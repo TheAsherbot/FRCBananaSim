@@ -1663,6 +1663,7 @@ void RunFieldTest(TestContext& ctx){
             flap.centerM={2,4,1.2};
             flap.halfExtentsM={0.025,0.4,0.4};
             flap.oneWay=true; flap.oneWayYawDeg=0;
+            flap.oneWayPitchDeg=0;
             flap.oneWayAppliesTo="Pieces";
             hpM.colliders={flap};
             auto hpBodies=Physics::CreateFieldColliderBodies(
@@ -1706,6 +1707,21 @@ void RunFieldTest(TestContext& ctx){
                 backMinX=std::min(backMinX,nwuOf2(backBall).x);
             }
             TEST_EXPECT_TRUE(ctx,backMinX>2.0);
+            // Regression: a ball on the entry side that briefly rebounds away from an OPEN
+            // one-way gate (moving opposite allowedDir while touching it) must NOT get
+            // permanently latched/blocked when it subsequently moves forward in allowedDir.
+            bi.RemoveBody(backBall);
+            auto reboundBall=dropBall({1.92,4,1.2});
+            bi.SetLinearVelocity(reboundBall,JPH::Vec3(0,0,-0.25f));
+            for(int step=0;step<20;++step) jolt.Step(1.0f/200.0f);
+            bi.SetLinearVelocity(reboundBall,JPH::Vec3(0,0,1.5f));
+            double reboundMaxX=0;
+            for(int step=0;step<200;++step){
+                jolt.Step(1.0f/200.0f);
+                reboundMaxX=std::max(reboundMaxX,nwuOf2(reboundBall).x);
+            }
+            TEST_EXPECT_TRUE(ctx,reboundMaxX>2.2);
+            bi.RemoveBody(reboundBall);
             Physics::RemoveFieldColliderBodies(jolt,hpBodies);
         }
         jolt.Shutdown();

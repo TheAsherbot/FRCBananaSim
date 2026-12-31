@@ -1431,9 +1431,10 @@ namespace FRCBananaSim::Robot
                     fw.coulombFrictionNm <= 1e-7 && fw.viscousDampingNms <= 1e-7)
                 {
                     // Uncalibrated intake/funnel rollers default to realistic bearing/belt/gearbox drag
-                    // instead of zero-friction freewheeling when Coast mode is commanded.
+                    // instead of zero-friction freewheeling when Coast mode is commanded, while keeping
+                    // high-speed viscous drag low enough not to rob powered multi-ball feeding torque.
                     fw.coulombFrictionNm = std::clamp(0.04 * std::abs(fw.gearRatio), 0.04, 0.35);
-                    fw.viscousDampingNms = std::clamp(0.0004 * std::abs(fw.gearRatio), 0.0004, 0.004);
+                    fw.viscousDampingNms = std::clamp(0.00015 * std::abs(fw.gearRatio), 0.00015, 0.0015);
                 }
                 fw.statorCurrentLimitA = mech.statorCurrentLimitA;
                 fw.supplyCurrentLimitA = mech.supplyCurrentLimitA;
