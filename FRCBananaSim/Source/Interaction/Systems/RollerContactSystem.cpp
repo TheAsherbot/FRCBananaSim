@@ -616,37 +616,48 @@ namespace FRCBananaSim::Interaction::Systems
             }
 
             const double corePen = minCoreDist - dist;
-            const double contactR = ar.spec.isRigidWheel ? rEff : coreRadius;
+            // Use outer effective roller radius rEff for surface velocity & traction lever arm:
+            // the compliant outer tread grips the ball at rEff, not at the inner coreRadius (~0.45*rEff),
+            // which otherwise reverses slip and brakes fast-moving balls during deep compression.
+            const double tractionR = rEff;
             p3d = axisPt + nCore * minCoreDist;
             outTotalPenM = std::max(0.0, (rEff + rBall) - minCoreDist + corePen);
             outLoadTauDelta = 0.0;
             outReactForce = glm::dvec3(0.0);
-            outReactPoint = axisPt + nCore * contactR;
+            outReactPoint = axisPt + nCore * tractionR;
 
             const glm::dvec3 rVel(ar.kin.linearVelocity);
             const double vn = glm::dot(v3d - rVel, nCore);
-            if (vn < 0.0)
+            const bool applyImpulse = (vn < 0.0) || (!ar.spec.isRigidWheel && corePen > 1e-6);
+            if (applyImpulse)
             {
-                const double dvN = -(1.0 + eEff) * vn;
+                const double eApplied = (ar.spec.isRigidWheel || vn < -0.25) ? eEff : 0.0;
+                const double dvN = (vn < 0.0) ? (-(1.0 + eApplied) * vn) : 0.0;
+                const double jNMag = (vn < 0.0)
+                    ? (mBall * dvN)
+                    : (mBall * std::min(corePen / std::max(h, 1e-6), 1.5));
                 const glm::dvec3 jN = nCore * (mBall * dvN);
-                v3d += nCore * dvN;
+                if (dvN > 0.0)
+                {
+                    v3d += nCore * dvN;
+                }
 
-                const glm::dvec3 vRollerSurf = rVel + glm::cross(ar.axisD * omegaW, nCore * contactR);
+                const glm::dvec3 vRollerSurf = rVel + glm::cross(ar.axisD * omegaW, nCore * tractionR);
                 const glm::dvec3 vBallSurf = v3d + glm::cross(w3d, -nCore * rBall);
                 const glm::dvec3 vSlip = vRollerSurf - vBallSurf;
                 const glm::dvec3 vSlipTan = vSlip - nCore * glm::dot(vSlip, nCore);
                 const double slipSpeed = glm::length(vSlipTan);
                 glm::dvec3 jT(0.0);
-                if (slipSpeed > 1e-5)
+                if (slipSpeed > 1e-5 && jNMag > 1e-9)
                 {
-                    const double maxJT = muEff * (mBall * dvN);
-                    const double invEffMassTan = (1.0 / mBall) + (rBall * rBall / IBall) + (contactR * contactR * invInertiaRoller);
+                    const double maxJT = muEff * jNMag;
+                    const double invEffMassTan = (1.0 / mBall) + (rBall * rBall / IBall) + (tractionR * tractionR * invInertiaRoller);
                     const double effMassTan = 1.0 / invEffMassTan;
                     const double jTMag = std::min(maxJT, effMassTan * slipSpeed);
                     jT = (vSlipTan / slipSpeed) * jTMag;
                     v3d += jT / mBall;
                     w3d += glm::cross(-nCore * rBall, jT) / IBall;
-                    const double coreLoadTau = glm::dot(glm::cross(nCore * contactR, jT), ar.axisD) / h;
+                    const double coreLoadTau = glm::dot(glm::cross(nCore * tractionR, jT), ar.axisD) / h;
                     outLoadTauDelta = coreLoadTau;
                     omegaW -= coreLoadTau * invInertiaRoller * h;
                 }
@@ -913,8 +924,9 @@ namespace FRCBananaSim::Interaction::Systems
 
             ActiveRoller ar;
             ar.toFlywheelScale = roller.speedRatio * (roller.inverted ? -1.0 : 1.0);
-            const double baseAngularVelocity = fw ? fw->angularVelocityRadPerSec : roller.angularVelocityRadPerSec;
-            const double rollerOmega = baseAngularVelocity * ar.toFlywheelScale;
+            const double rollerOmega = fw
+                ? (fw->angularVelocityRadPerSec * ar.toFlywheelScale)
+                : roller.angularVelocityRadPerSec;
             const double effRadiusM = RollerComponent::ComputeEffectiveRadiusM(
                 roller.radiusM, roller.maxDiameterExpansionM, roller.expansionRefRpm, rollerOmega);
             roller.effectiveRadiusM = effRadiusM;
@@ -1359,6 +1371,7 @@ namespace FRCBananaSim::Interaction::Systems
 
             for (int k = 0; k < kSubSteps; ++k)
             {
+                const double tStep = k * h;
                 const glm::dvec3 pPrev = p3d;
                 glm::dvec3 forceSum(0.0);
                 glm::dvec3 torqueSum(0.0);
@@ -1371,7 +1384,7 @@ namespace FRCBananaSim::Interaction::Systems
                         ? RollerComponent::ComputeEffectiveRadiusM(
                             r.baseRadiusM, r.maxDiameterExpansionM, r.expansionRefRpm, pr.omegaW)
                         : r.spec.radiusM;
-                    glm::dvec3 rc(r.kin.center);
+                    glm::dvec3 rc = glm::dvec3(r.kin.center) + glm::dvec3(r.kin.linearVelocity) * tStep;
                     glm::dvec3 ra(r.kin.axis);
                     glm::dvec3 rVel(r.kin.linearVelocity);
                     glm::dvec3 relR = p3d - rc;
@@ -1616,6 +1629,7 @@ namespace FRCBananaSim::Interaction::Systems
                 w3d += (torqueSum / IBall) * h;
 
                 // Impenetrable solid roller/hub core guard inside paired channel substeps
+                const double tNext = (k + 1) * h;
                 for (auto& pr : paired)
                 {
                     const auto& r = activeRollers[pr.rollerIdx];
@@ -1630,11 +1644,12 @@ namespace FRCBananaSim::Interaction::Systems
                         ? ballSpec.restitutionE
                         : std::min(ballSpec.restitutionE, r.spec.restitutionE);
 
+                    const glm::dvec3 rCenterNext = glm::dvec3(r.kin.center) + glm::dvec3(r.kin.linearVelocity) * tNext;
                     double totalPenM = 0.0, coreLoadTau = 0.0;
                     glm::dvec3 coreReactForce(0.0), coreReactPt(0.0);
                     if (EnforceRollerCoreGuard(
                             r, rEff, rBall, mBall, IBall, muEff, eEff, pr.invInertia, h,
-                            glm::dvec3(r.kin.center), pPrev, p3d, v3d, w3d, pr.omegaW,
+                            rCenterNext, pPrev, p3d, v3d, w3d, pr.omegaW,
                             totalPenM, coreLoadTau, coreReactForce, coreReactPt))
                     {
                         touchedArcThisTick = true;
@@ -1950,6 +1965,22 @@ namespace FRCBananaSim::Interaction::Systems
                         }
                     }
                     stepForce += fBall;
+                    // Rate-dependent viscoelastic rolling resistance (Brilliantov-Poeschel) on actively
+                    // driven compliant roller-foam contacts: negligible at low spin / unpowered rollers,
+                    // but scales with circumferential deformation speed |rBall * wAxis| so a foam ball
+                    // cannot spin in place at zero-slip (w = vSurf / rBall) forever inside a driven cradle.
+                    if (!ar.spec.isRigidWheel && fnN > 1e-6 && std::abs(sr.omegaW * rEff) > 0.5)
+                    {
+                        const double wAxis = glm::dot(w3d, sr.prepared.uAxis);
+                        const double vSpin = rBall * std::abs(wAxis);
+                        if (vSpin > 0.10)
+                        {
+                            const double cRR = std::min(0.40, 0.12 * (1.0 - sr.prepared.eEff) * vSpin);
+                            const double maxTauRR = std::abs(wAxis) * IBall / h;
+                            const double tauRR = std::min(cRR * rBall * fnN, maxTauRR);
+                            tBall -= sr.prepared.uAxis * ((wAxis > 0.0 ? 1.0 : -1.0) * tauRR);
+                        }
+                    }
                     stepTorque += tBall;
                     const glm::dvec3 fReact = -fBall;
                     sr.reactionForceSum += fReact;
@@ -2001,6 +2032,34 @@ namespace FRCBananaSim::Interaction::Systems
                             sr.reactionContactSum += coreReactPt * wgt;
                             sr.reactionContactWeight += wgt;
                             maxPenetrationM = std::max(maxPenetrationM, totalPenM);
+                        }
+                    }
+
+                    // Floor-plane support inside roller substeps for floor-resting balls:
+                    // downward intake rollers compress balls against the field floor (y = 0 in engine coords).
+                    // Without a floor clamp here, p3d.y sinks below rBall during substeps, weakening roller
+                    // squeeze delta, sending a downward secantVel into Jolt's rigid floor, and causing
+                    // FinalizeAnalyticContacts to reject analyticEndVel on the floor rebound.
+                    if (worldGravity.y < -1.0f && p0.y >= rBall - 0.02 && p3d.y < rBall)
+                    {
+                        p3d.y = rBall;
+                        if (v3d.y < 0.0)
+                        {
+                            const double jFloorN = -mBall * v3d.y;
+                            v3d.y = 0.0;
+                            const double muFloor = std::min(0.65, ballSpec.surfaceFriction > 0.01 ? ballSpec.surfaceFriction : 0.65);
+                            const glm::dvec3 rBot(0.0, -rBall, 0.0);
+                            const glm::dvec3 vBot = glm::dvec3(v3d.x, 0.0, v3d.z) + glm::cross(w3d, rBot);
+                            const glm::dvec3 vBotTan(vBot.x, 0.0, vBot.z);
+                            const double slipFloor = glm::length(vBotTan);
+                            if (slipFloor > 1e-5)
+                            {
+                                const double invEffFloor = (1.0 / mBall) + (rBall * rBall / IBall);
+                                const double jTFloorMag = std::min(muFloor * jFloorN, slipFloor / invEffFloor);
+                                const glm::dvec3 jTFloor = -(vBotTan / slipFloor) * jTFloorMag;
+                                v3d += jTFloor / mBall;
+                                w3d += glm::cross(rBot, jTFloor) / IBall;
+                            }
                         }
                     }
                 }
