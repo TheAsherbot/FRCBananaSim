@@ -1074,21 +1074,18 @@ namespace FRCBananaSim::Game
         });
         engine.SetFixedUpdateCallback([&](double dt)
         {
-            if (state != State::Playing) return;
+            if (state != State::Playing && state != State::Results) return;
             // Match clock/phase/scoring advance inside world.Step
             // (MatchController + ScoringEngine). Once the match ends,
-            // kill robot controls and keep counting balls for 3s.
+            // kill robot controls and keep physics running.
             auto* matchCtl = world.GetMatchController();
             const double matchElapsedS =
                 matchCtl ? matchCtl->MatchElapsedS() : 0.0;
             const bool inPostGrace = matchCtl && matchCtl->IsPostMatchGrace();
-            const bool clockDone = matchCtl && MatchFlow::IsFinished(
-                fieldManifest.matchTiming, matchElapsedS);
-            if (clockDone && !inPostGrace)
-                return; // Update callback moves to Results
-            const bool driverAllowed = !matchCtl ||
-                (!inPostGrace && MatchFlow::DriverControlAllowed(
-                    fieldManifest.matchTiming, matchElapsedS));
+            const bool driverAllowed = state == State::Playing &&
+                (!matchCtl ||
+                 (!inPostGrace && MatchFlow::DriverControlAllowed(
+                     fieldManifest.matchTiming, matchElapsedS)));
             GameActions effective = actions;
             if (cliBenchDrive)
             {
