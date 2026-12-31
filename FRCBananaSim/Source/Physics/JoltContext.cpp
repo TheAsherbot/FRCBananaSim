@@ -680,9 +680,11 @@ namespace FRCBananaSim::Physics
             // Only pieces backed by immovable Ground/NonMoving supports can pinch/vault
             // the 0-gravity Jolt chassis; lifted/basket/shooter pieces must keep Jolt's
             // rigid containment so they don't slip through thin basket/hood plates.
-            // Only read prevSupportFlag (strictly read-only during Update) so multithreaded
-            // Ground-vs-Moving callback execution order never flips rigidity on the same step.
-            const bool hasStaticSupport = (prevSupportFlag[gpIdx] != 0);
+            // Also treat balls resting on the field floor plane (bounds min Y <= 15 mm)
+            // as statically supported on tick 0 so sleeping floor balls do not suffer a
+            // 1-tick rigid punt before Ground contact callbacks populate prevSupportFlag.
+            const bool onFloorPlane = (gpBody.GetWorldSpaceBounds().mMin.GetY() <= 0.015f);
+            const bool hasStaticSupport = (prevSupportFlag[gpIdx] != 0) || onFloorPlane;
             if (!hasStaticSupport)
             {
                 return false;
@@ -1088,12 +1090,21 @@ namespace FRCBananaSim::Physics
                 OneWayGate gate; const JPH::Body* other = nullptr;
                 if (FindOneWayGate(inBody1, inBody2, slot1, slot2, gate, other))
                 {
-                    GetThreadShard().oneWayEvents.push_back({
-                        PairKey(
-                            inBody1.GetID().GetIndexAndSequenceNumber(),
-                            inBody2.GetID().GetIndexAndSequenceNumber()),
-                        true});
-                    hasOneWayEvents.store(true, std::memory_order_relaxed);
+                    // Only latch a blocking pair when the gate is closed or the body is on
+                    // the blocked/exit side (rel.Dot(allowedDir) >= 0). Latching a ball on
+                    // the entry/inside side of an open gate (e.g. after a brief bounce off
+                    // another exiting ball) permanently welds the exit shut because it
+                    // cannot back up 0.30 m against the chute slope to clear the latch.
+                    const JPH::Vec3 rel = JPH::Vec3(other->GetPosition()) - gate.center;
+                    if (!gate.open || rel.Dot(gate.allowedDir) >= 0.0f)
+                    {
+                        GetThreadShard().oneWayEvents.push_back({
+                            PairKey(
+                                inBody1.GetID().GetIndexAndSequenceNumber(),
+                                inBody2.GetID().GetIndexAndSequenceNumber()),
+                            true});
+                        hasOneWayEvents.store(true, std::memory_order_relaxed);
+                    }
                 }
             }
         }
@@ -1184,7 +1195,10 @@ namespace FRCBananaSim::Physics
                     if (blocked)
                     {
                         const JPH::Vec3 rel = JPH::Vec3(other->GetPosition()) - gate.center;
-                        if (std::abs(rel.Dot(gate.allowedDir)) > 0.30f)
+                        const float alongPos = rel.Dot(gate.allowedDir);
+                        const float alongVel = other->GetLinearVelocity().Dot(gate.allowedDir);
+                        if (std::abs(alongPos) > 0.30f ||
+                            (gate.open && alongPos < -0.05f && alongVel > 0.05f))
                         {
                             GetThreadShard().oneWayEvents.push_back({ key, false });
                             hasOneWayEvents.store(true, std::memory_order_relaxed);
@@ -1602,13 +1616,21 @@ namespace FRCBananaSim::Physics
                 const JPH::Vec3 r1 = JPH::Vec3(c.contactPoint - b1->GetCenterOfMassPosition());
                 const JPH::Vec3 r2 = JPH::Vec3(c.contactPoint - b2->GetCenterOfMassPosition());
 
-                auto supportedLinearFactor = [&](JPH::BodyID bid, const JPH::Vec3& pushDir) -> float
+                auto supportedLinearFactor = [&](JPH::BodyID bid, const JPH::Body* b, const JPH::Vec3& pushDir) -> float
                 {
                     const uint32_t idx = bid.GetIndex();
                     if (idx >= PhysicsConfig::maxBodies) return 1.0f;
                     const auto& sup = contactListener->currSupportNormals[idx];
-                    if (sup.count == 0 || sup.bodyId != bid) return 1.0f;
+                    const bool hasCurrSup = (sup.count > 0 && sup.bodyId == bid);
+                    const bool onFloorFallback = (!hasCurrSup && b && b->GetObjectLayer() == ObjectLayers::GamePiece &&
+                        b->GetWorldSpaceBounds().mMin.GetY() <= 0.015f);
+                    if (!hasCurrSup && !onFloorFallback) return 1.0f;
                     JPH::Vec3 freeDir = pushDir;
+                    if (onFloorFallback)
+                    {
+                        if (freeDir.GetY() < 0.0f) freeDir.SetY(0.0f);
+                        return std::clamp(freeDir.LengthSq(), 0.0f, 1.0f);
+                    }
                     for (int iter = 0; iter < 2; ++iter)
                     {
                         for (uint8_t k = 0; k < sup.count; ++k)
@@ -1633,8 +1655,8 @@ namespace FRCBananaSim::Physics
                     // keeps the implicit Hunt-Crossley denominator physically accurate
                     // so balls trapped under a chassis can support/beach the robot
                     // instead of having their upward force artificially capped at ~20 N.
-                    float eff = invM1 * supportedLinearFactor(c.body1, pushDir1) +
-                                invM2 * supportedLinearFactor(c.body2, pushDir2);
+                    float eff = invM1 * supportedLinearFactor(c.body1, b1, pushDir1) +
+                                invM2 * supportedLinearFactor(c.body2, b2, pushDir2);
                     if (dyn1)
                     {
                         const JPH::Vec3 rXu = r1.Cross(dir);

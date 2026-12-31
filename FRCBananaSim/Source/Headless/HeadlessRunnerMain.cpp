@@ -15,6 +15,7 @@
 #include "Robot/DeviceSlotMap.h"
 #include "Robot/LinkFrame.h"
 #include "Robot/Mechanisms/Components/RollerComponent.h"
+#include "Robot/Mechanisms/Components/FlywheelComponent.h"
 #include "Robot/Drivetrain/Components/SwerveChassisComponent.h"
 #include "Robot/Drivetrain/Model/SwerveDrivetrainModel.h"
 #include "Robot/Schema/RobotSchemaLoader.h"
@@ -1528,6 +1529,1201 @@ namespace
         return allPass;
     }
 
+    bool RunReproIntakeHubScenario(const Session::RobotPaths& robotPaths, const RunnerOptions& opts)
+    {
+        std::cout << "\n=== Scenario: repro-intake-hub ===\n";
+
+        auto readBallNwu = [](Core::SimulationWorld& world, Core::ECS::Core::Entity e,
+                              glm::dvec3& outPos, glm::dvec3& outVel) -> bool
+        {
+            auto& scene = world.GetScene();
+            auto* bGp = scene.GetComponent<Interaction::Components::GamePieceComponent>(e);
+            auto* bRb = scene.GetComponent<Physics::Components::RigidBodyComponent>(e);
+            auto* bTc = scene.GetComponent<Core::ECS::Components::TransformComponent>(e);
+            if (!bGp) return false;
+            glm::dvec3 pEng(0.0), vEng(0.0);
+            if (bGp->customSolverManaged && bTc)
+            {
+                pEng = glm::dvec3(bTc->position);
+                vEng = glm::dvec3(bGp->linearVelocity);
+            }
+            else if (bRb && !bRb->bodyID.IsInvalid())
+            {
+                const auto& lockIf = world.GetJoltContext().GetPhysicsSystem().GetBodyLockInterfaceNoLock();
+                const JPH::Body* jb = lockIf.TryGetBody(bRb->bodyID);
+                if (!jb) return false;
+                const JPH::RVec3 bp = jb->GetPosition();
+                const JPH::Vec3 bv = jb->GetLinearVelocity();
+                pEng = glm::dvec3(bp.GetX(), bp.GetY(), bp.GetZ());
+                vEng = glm::dvec3(bv.GetX(), bv.GetY(), bv.GetZ());
+            }
+            else return false;
+
+            if (world.HasFieldManifest())
+            {
+                const auto& fm = world.GetFieldManifest();
+                outPos = Field::FieldCoords::EngineToWpiNwu(pEng, fm.fieldLengthM, fm.fieldWidthM);
+                outVel = Robot::Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(vEng);
+            }
+            else
+            {
+                outPos = Robot::Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(pEng);
+                outVel = Robot::Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(vEng);
+            }
+            return true;
+        };
+
+        auto toRobotLocalNwu = [](const glm::dvec3& pWorld, const glm::dvec3& rWorld, double yawRad) -> glm::dvec3
+        {
+            const glm::dvec3 d = pWorld - rWorld;
+            const double c = std::cos(yawRad);
+            const double s = std::sin(yawRad);
+            return glm::dvec3(d.x * c + d.y * s, -d.x * s + d.y * c, pWorld.z);
+        };
+
+        auto describeBallContacts = [](Core::SimulationWorld& world, Core::RobotSlot* slot,
+                                       Core::ECS::Core::Entity ballE,
+                                       const std::vector<Core::ECS::Core::Entity>& allBalls) -> std::string
+        {
+            auto& scene = world.GetScene();
+            auto* bRb = scene.GetComponent<Physics::Components::RigidBodyComponent>(ballE);
+            if (!bRb || bRb->bodyID.IsInvalid()) return "";
+            const auto& ps = world.GetJoltContext().GetPhysicsSystem();
+            const auto& lockIf = ps.GetBodyLockInterfaceNoLock();
+            const auto& narrow = ps.GetNarrowPhaseQuery();
+            const JPH::Body* jb = lockIf.TryGetBody(bRb->bodyID);
+            if (!jb) return "";
+
+            const JPH::CompoundShape* chassisComp = nullptr;
+            if (slot)
+            {
+                if (auto* cRb = scene.GetComponent<Physics::Components::RigidBodyComponent>(slot->robot.chassisEntity))
+                {
+                    if (const JPH::Body* cjb = lockIf.TryGetBody(cRb->bodyID))
+                    {
+                        const JPH::Shape* sh = cjb->GetShape();
+                        if (sh->GetSubType() == JPH::EShapeSubType::OffsetCenterOfMass)
+                            sh = static_cast<const JPH::OffsetCenterOfMassShape*>(sh)->GetInnerShape();
+                        if (sh->GetType() == JPH::EShapeType::Compound)
+                            chassisComp = static_cast<const JPH::CompoundShape*>(sh);
+                    }
+                }
+            }
+            static const char* baseSubNames[] = {
+                "Base", "Left_Plate_Funnel", "Right_Plate_Funnel", "arc_Funnel_Ramp1", "arc_Funnel_Ramp2",
+                "Bottom_Basket", "Buttom_Basket2", "Turret_Plate__ignore_ball", "Hopper_Wall", "Hopper_Wall2",
+                "Right_Funnel_Plate", "Left_Funnel_Plate", "bumper_front", "bumper_back", "bumper_left", "bumper_right"
+            };
+
+            JPH::CollideShapeSettings cset;
+            cset.mMaxSeparationDistance = 0.008f;
+            JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> coll;
+            narrow.CollideShape(jb->GetShape(), JPH::Vec3::sReplicate(1.0f),
+                jb->GetCenterOfMassTransform(), cset, JPH::RVec3::sZero(), coll);
+
+            std::string out;
+            for (const auto& h : coll.mHits)
+            {
+                if (h.mBodyID2 == bRb->bodyID || h.mPenetrationDepth < -0.006f) continue;
+                std::string name;
+                for (size_t bi = 0; bi < allBalls.size(); ++bi)
+                {
+                    auto* orb = scene.GetComponent<Physics::Components::RigidBodyComponent>(allBalls[bi]);
+                    if (orb && orb->bodyID == h.mBodyID2) { name = "ball#" + std::to_string(bi); break; }
+                }
+                if (name.empty() && slot)
+                {
+                    for (const auto& [lname, le] : slot->robot.linkEntities)
+                    {
+                        auto* lrb = scene.GetComponent<Physics::Components::RigidBodyComponent>(le);
+                        if (lrb && lrb->bodyID == h.mBodyID2)
+                        {
+                            if (lname == "base_link" && chassisComp)
+                            {
+                                JPH::SubShapeID rem;
+                                uint32_t si = chassisComp->GetSubShapeIndexFromID(h.mSubShapeID2, rem);
+                                name = "base_link#" + std::to_string(si);
+                                if (si < std::size(baseSubNames)) name += std::string("(") + baseSubNames[si] + ")";
+                            }
+                            else name = lname;
+                            break;
+                        }
+                    }
+                }
+                if (name.empty() && world.HasFieldManifest())
+                {
+                    if (const JPH::Body* fb = lockIf.TryGetBody(h.mBodyID2))
+                    {
+                        const JPH::RVec3 fp = fb->GetPosition();
+                        const auto& fm = world.GetFieldManifest();
+                        const glm::dvec3 fNwu = Field::FieldCoords::EngineToWpiNwu(
+                            glm::dvec3(fp.GetX(), fp.GetY(), fp.GetZ()), fm.fieldLengthM, fm.fieldWidthM);
+                        double bestD = 0.25;
+                        for (const auto& c : fm.colliders)
+                        {
+                            const double d = glm::length(fNwu - c.centerM);
+                            if (d < bestD) { bestD = d; name = "field:" + c.name; }
+                        }
+                        if (name.empty())
+                        {
+                            std::ostringstream oss;
+                            oss << "field@(" << std::fixed << std::setprecision(2) << fNwu.x << "," << fNwu.y << "," << fNwu.z << ")";
+                            name = oss.str();
+                        }
+                    }
+                }
+                if (name.empty()) name = "ground";
+                if (!out.empty()) out += ",";
+                std::ostringstream ps;
+                ps << name << "[pen=" << std::fixed << std::setprecision(4) << h.mPenetrationDepth << "]";
+                out += ps.str();
+            }
+            return out;
+        };
+
+        auto applyGameFrontIntakeOverride = [](Core::SimulationWorld& world)
+        {
+            auto& scene = world.GetScene();
+            for (auto e : scene.Query<Robot::Mechanisms::Components::RollerComponent>())
+            {
+                auto* rc = scene.GetComponent<Robot::Mechanisms::Components::RollerComponent>(e);
+                if (!rc) continue;
+                if (rc->radiusM >= 0.045)
+                {
+                    rc->radiusM = 0.5 * 4.25 * 0.0254;
+                    rc->maxDiameterExpansionM = 0.5 * 0.0254;
+                    rc->expansionRefRpm = 1500.0;
+                    rc->coreRadiusM = 0.5 * 3.5 * 0.0254;
+                    rc->effectiveRadiusM = rc->radiusM;
+                }
+            }
+        };
+
+        auto dumpRollers = [](Core::SimulationWorld& world)
+        {
+            auto& scene = world.GetScene();
+            std::cout << "  [Rollers]\n";
+            for (auto e : scene.Query<Robot::Mechanisms::Components::RollerComponent>())
+            {
+                auto* rc = scene.GetComponent<Robot::Mechanisms::Components::RollerComponent>(e);
+                if (!rc) continue;
+                double fwOmega = 0.0;
+                double fwVolt = 0.0;
+                if (auto* fw = scene.GetComponent<Robot::Mechanisms::Components::FlywheelComponent>(rc->driverEntity))
+                {
+                    fwOmega = fw->angularVelocityRadPerSec;
+                    fwVolt = fw->appliedVoltage;
+                }
+                const double rOmega = fwOmega * rc->speedRatio * (rc->inverted ? -1.0 : 1.0);
+                const double effR = Robot::Mechanisms::Components::RollerComponent::ComputeEffectiveRadiusM(
+                    rc->radiusM, rc->maxDiameterExpansionM, rc->expansionRefRpm, rOmega);
+                const double coreR = Robot::Mechanisms::Components::RollerComponent::ComputeEffectiveCoreRadiusM(
+                    rc->radiusM, rc->coreRadiusM, rc->rigid);
+                const glm::dvec3 locNwu = Robot::Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(rc->centerLocalM);
+                glm::dvec3 chassisNwu = locNwu;
+                if (auto* slot0 = world.GetSlot(0))
+                {
+                    if (auto* ltc = scene.GetComponent<Core::ECS::Components::TransformComponent>(rc->linkEntity))
+                    {
+                        if (auto* ctc = scene.GetComponent<Core::ECS::Components::TransformComponent>(slot0->robot.chassisEntity))
+                        {
+                            const glm::vec3 worldEng = ltc->position + ltc->rotation * rc->centerLocalM;
+                            const glm::vec3 relEng = glm::inverse(ctc->rotation) * (worldEng - ctc->position);
+                            chassisNwu = Robot::Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(glm::dvec3(relEng));
+                        }
+                    }
+                }
+                std::cout << std::fixed << std::setprecision(4)
+                          << "    [" << rc->name << "] r=" << rc->radiusM << " effR=" << effR << " coreR=" << coreR
+                          << " len=" << rc->lengthM << " rigid=" << rc->rigid
+                          << " k=" << rc->complianceK << " mu=" << rc->frictionMu
+                          << " omega=" << std::setprecision(1) << rOmega
+                          << " vSurf=" << std::setprecision(2) << (rOmega * effR)
+                          << " V=" << fwVolt
+                          << " chassisNwu=(" << std::setprecision(3) << chassisNwu.x << "," << chassisNwu.y << "," << chassisNwu.z << ")\n";
+            }
+        };
+
+        // =========================================================================
+        // PART 1: FLOOR INTAKE SWEEP (Std Sidecar vs Game Override, BackIntake sign, Funnel reverse)
+        // =========================================================================
+        std::cout << "\n--- PART 1: FLOOR INTAKE DRIVE SWEEP ---\n";
+        struct IntakeCase {
+            const char* name;
+            double driveMps;
+            double frontV;
+            double backV;
+            double basketV;
+            double funnelV;
+            bool gameOverride;
+        };
+        const IntakeCase intakeCases[] = {
+            {"A1_Std_1.5mps_BackNeg_Fun0",       1.5, +12.0, -12.0, -9.6,  0.0, false},
+            {"A2_Std_3.0mps_BackNeg_Fun0",       3.0, +12.0, -12.0, -9.6,  0.0, false},
+            {"A3_GameOv_1.5mps_4mpsRollers_FunRev", 1.5,  +5.5,  -8.0, -8.0, -8.0, true},
+            {"A4_GameOv_3.0mps_4mpsRollers_FunRev", 3.0,  +5.5,  -8.0, -8.0, -8.0, true},
+            {"A5_GameOv_1.5mps_FullV_BackNeg",   1.5, +12.0, -12.0, -9.6, -8.0, true},
+            {"A6_Std_1.5mps_BackPOS_Fun0",       1.5, +12.0, +12.0, -9.6,  0.0, false},
+            {"A7_GameOv_1.5mps_BackPOS_Fun0",    1.5, +12.0, +12.0, -9.6,  0.0, true},
+        };
+        for (const auto& tc : intakeCases)
+        {
+            Core::SimulationWorld world;
+            std::string err;
+            RunnerOptions ro = opts;
+            ro.fieldArg = "REBUILT Block_Field";
+            if (!SetupWorld(robotPaths, ro, false, world, err))
+            {
+                std::cerr << "  Setup failed: " << err << "\n";
+                return false;
+            }
+            world.ClearAllGamePieces();
+            if (tc.gameOverride) applyGameFrontIntakeOverride(world);
+
+            auto* slot = world.GetSlot(0);
+            const glm::dvec3 startPose(1.80, 2.20, 0.002);
+            world.TeleportRobot(0, startPose, 0.0, true);
+
+            // Place 6 floor balls directly ahead in 3 rows (center + +/-12cm)
+            const std::vector<glm::dvec3> ballSpawns = {
+                {2.75, 2.20, 0.0762},
+                {3.10, 2.08, 0.0762},
+                {3.10, 2.32, 0.0762},
+                {3.50, 2.14, 0.0762},
+                {3.50, 2.26, 0.0762},
+                {3.90, 2.20, 0.0762},
+            };
+            std::vector<Core::ECS::Core::Entity> balls;
+            for (const auto& sp : ballSpawns)
+                balls.push_back(world.SpawnFreeGamePiece(WorldNwuToEngine(world, sp), glm::vec3(0.0f)));
+
+            auto makeInputs = [&](double driveMps) {
+                Control::SimInputs inp{};
+                inp.robotEnabled = true;
+                ComputeFieldCentricSwerveCommands(*slot, driveMps, 0.0, 0.0, slot->outputs.gyroYaw, inp);
+                auto setV = [&](uint32_t s, double v) {
+                    inp.motorCommands[s].mode = Control::MotorControlMode::Voltage;
+                    inp.motorCommands[s].demand = v;
+                    inp.motorCommands[s].neutralMode = Control::NeutralMode::Coast;
+                };
+                setV(10, 0.0); // pivot deployed
+                setV(11, 0.0); // flywheel off
+                setV(12, tc.funnelV);
+                setV(13, tc.basketV);
+                setV(14, tc.frontV);
+                setV(15, tc.backV);
+                return inp;
+            };
+
+            // Warmup rollers 0.35s stationary
+            for (int s = 0; s < 70; ++s) { world.SetSlotDirectInputs(0, makeInputs(0.0)); world.Step(0.005); }
+            if (std::string(tc.name) == "A1_Std_1.5mps_BackNeg_Fun0" || std::string(tc.name) == "A3_GameOv_1.5mps_4mpsRollers_FunRev")
+                dumpRollers(world);
+
+            // Drive forward for 2.2s, then stop and settle 0.8s while still intaking
+            double maxRobotZ = 0.0;
+            double maxFwdPushX = 0.0;
+            for (int s = 0; s < 600; ++s)
+            {
+                const double drv = (s < 440) ? tc.driveMps : 0.0;
+                world.SetSlotDirectInputs(0, makeInputs(drv));
+                world.Step(0.005);
+                const glm::dvec3 rPos = GetRobotPosNwu(world, 0);
+                maxRobotZ = std::max(maxRobotZ, rPos.z);
+                if (opts.verbose && std::string(tc.name) == "A3_GameOv_1.5mps_4mpsRollers_FunRev" && s % 25 == 0)
+                {
+                    const double rYaw = GetRobotHeadingNwuRad(world, 0);
+                    glm::dvec3 bp, bv;
+                    if (readBallNwu(world, balls[0], bp, bv))
+                    {
+                        const glm::dvec3 loc = toRobotLocalNwu(bp, rPos, rYaw);
+                        std::cout << std::fixed << std::setprecision(3)
+                                  << "    [t=" << s * 0.005 << "s] rob=(" << rPos.x << "," << rPos.y << "," << rPos.z
+                                  << ") b0_loc=(" << loc.x << "," << loc.y << "," << loc.z
+                                  << ") v=(" << bv.x << "," << bv.y << "," << bv.z << ")\n";
+                    }
+                }
+            }
+
+            const glm::dvec3 rPos = GetRobotPosNwu(world, 0);
+            const double rYaw = GetRobotHeadingNwuRad(world, 0);
+            int captured = 0, pushedAway = 0, stuckIntake = 0, underChassis = 0, other = 0;
+            std::string failDetails;
+            for (size_t i = 0; i < balls.size(); ++i)
+            {
+                glm::dvec3 bp, bv;
+                if (!readBallNwu(world, balls[i], bp, bv)) continue;
+                const glm::dvec3 loc = toRobotLocalNwu(bp, rPos, rYaw);
+                maxFwdPushX = std::max(maxFwdPushX, loc.x);
+                const bool inBasket = (loc.x >= -0.32 && loc.x <= 0.42 && std::abs(loc.y) <= 0.34 && loc.z >= 0.17);
+                const bool inIntake = (loc.x > 0.42 && loc.x <= 0.75 && std::abs(loc.y) <= 0.34);
+                const bool under = (loc.x >= -0.45 && loc.x <= 0.55 && std::abs(loc.y) <= 0.40 && loc.z < 0.13);
+                if (inBasket) ++captured;
+                else if (inIntake) ++stuckIntake;
+                else if (under) ++underChassis;
+                else if (loc.x > 0.75) ++pushedAway;
+                else ++other;
+
+                if (!inBasket)
+                {
+                    std::ostringstream oss;
+                    oss << " b" << i << "@loc(" << std::fixed << std::setprecision(2)
+                        << loc.x << "," << loc.y << "," << loc.z << ") hits=["
+                        << describeBallContacts(world, slot, balls[i], balls) << "]";
+                    failDetails += oss.str();
+                }
+            }
+            std::cout << "  [" << tc.name << "] captured=" << captured << "/" << balls.size()
+                      << " stuckIntake=" << stuckIntake << " pushedAway=" << pushedAway
+                      << " underChassis=" << underChassis << " other=" << other
+                      << " robEndX=" << std::fixed << std::setprecision(2) << rPos.x
+                      << " maxRobZ=" << std::setprecision(3) << maxRobotZ << "\n";
+            if (!failDetails.empty()) std::cout << "    missed:" << failDetails << "\n";
+        }
+
+        // =========================================================================
+        // PART 2: BASKET -> FUNNEL -> SHOOTER (Single offsets, 6-wide, 8-preloads, FunnelRev -> Shoot)
+        // =========================================================================
+        std::cout << "\n--- PART 2: BASKET -> FUNNEL -> SHOOTER ---\n";
+        {
+            // B1: Single ball at 7 lateral offsets across basket
+            std::cout << "  [B1_SingleBallLateralOffsets]\n";
+            const double yOffsets[] = {-0.22, -0.15, -0.08, 0.0, +0.08, +0.15, +0.22};
+            for (double yOff : yOffsets)
+            {
+                Core::SimulationWorld world;
+                std::string err;
+                if (!SetupWorldNoField(robotPaths, opts, world, err)) return false;
+                world.TeleportRobot(0, glm::dvec3(0.0, 0.0, 0.002), 0.0, true);
+                auto* slot = world.GetSlot(0);
+                Control::SimInputs inp{};
+                inp.robotEnabled = true;
+                auto setV = [&](uint32_t s, double v) {
+                    inp.motorCommands[s].mode = Control::MotorControlMode::Voltage;
+                    inp.motorCommands[s].demand = v;
+                    inp.motorCommands[s].neutralMode = Control::NeutralMode::Coast;
+                };
+                setV(11, +12.0); setV(12, +9.0); setV(13, -9.6); setV(14, +12.0); setV(15, -12.0);
+                for (int s = 0; s < 80; ++s) { world.SetSlotDirectInputs(0, inp); world.Step(0.005); }
+                auto b = world.SpawnFreeGamePiece(WorldNwuToEngine(world, {0.18, yOff, 0.27}), glm::vec3(0.0f));
+                double maxZ = 0.0, launchT = -1.0;
+                for (int s = 0; s < 600; ++s)
+                {
+                    world.SetSlotDirectInputs(0, inp);
+                    world.Step(0.005);
+                    glm::dvec3 bp, bv;
+                    if (readBallNwu(world, b, bp, bv))
+                    {
+                        maxZ = std::max(maxZ, bp.z);
+                        if (launchT < 0.0 && bp.z >= 1.0) launchT = (s + 1) * 0.005;
+                    }
+                }
+                glm::dvec3 bp, bv;
+                readBallNwu(world, b, bp, bv);
+                std::vector<Core::ECS::Core::Entity> bs{b};
+                std::cout << std::fixed << std::setprecision(3)
+                          << "    yOff=" << yOff << " -> launched=" << (maxZ >= 1.0 ? "YES" : "NO ")
+                          << " t=" << launchT << "s maxZ=" << maxZ
+                          << " end=(" << bp.x << "," << bp.y << "," << bp.z << ")";
+                if (maxZ < 1.0) std::cout << " hits=[" << describeBallContacts(world, slot, b, bs) << "]";
+                std::cout << "\n";
+            }
+
+            // B2: 8 hex-packed preloads: Intake+FunnelRev (1.5s) then Shoot (5.0s) vs Direct Shoot (5.0s)
+            struct FunnelCase { const char* name; double preIntakeFunnelV; int count; bool driveWhileShooting; };
+            const FunnelCase funnelCases[] = {
+                {"B2a_8Preloads_DirectShoot",          0.0,  8, false},
+                {"B2b_8Preloads_PreIntakeFunnelRev",  -8.0,  8, false},
+                {"B2c_8Preloads_PreIntakeFunnel0",     0.0,  8, false},
+                {"B2d_12Balls_DirectShoot",            0.0, 12, false},
+                {"B2e_8Preloads_DriveWhileShooting",   0.0,  8, true},
+            };
+            for (const auto& fc : funnelCases)
+            {
+                Core::SimulationWorld world;
+                std::string err;
+                if (!SetupWorldNoField(robotPaths, opts, world, err)) return false;
+                world.TeleportRobot(0, glm::dvec3(0.0, 0.0, 0.002), 0.0, true);
+                auto* slot = world.GetSlot(0);
+                std::vector<Core::ECS::Core::Entity> balls;
+                const double xRows[] = {-0.01, 0.13, 0.27, 0.06};
+                const double yCols[] = {-0.15, 0.0, +0.15};
+                for (int i = 0; i < fc.count; ++i)
+                {
+                    int r = i / 3;
+                    int c = i % 3;
+                    double z = (r < 3) ? 0.265 : 0.415;
+                    double x = xRows[r % 4];
+                    double y = yCols[c] + ((r % 2) ? 0.02 : -0.02);
+                    balls.push_back(world.SpawnFreeGamePiece(WorldNwuToEngine(world, {x, y, z}), glm::vec3(0.0f)));
+                }
+                auto setAll = [&](double drvVx, double omega, double flyV, double funV, double bskV, double frV, double bkV) {
+                    Control::SimInputs inp{};
+                    inp.robotEnabled = true;
+                    if (drvVx != 0.0 || omega != 0.0)
+                        ComputeFieldCentricSwerveCommands(*slot, drvVx, 0.0, omega, slot->outputs.gyroYaw, inp);
+                    auto setV = [&](uint32_t s, double v) {
+                        inp.motorCommands[s].mode = Control::MotorControlMode::Voltage;
+                        inp.motorCommands[s].demand = v;
+                        inp.motorCommands[s].neutralMode = Control::NeutralMode::Coast;
+                    };
+                    setV(11, flyV); setV(12, funV); setV(13, bskV); setV(14, frV); setV(15, bkV);
+                    return inp;
+                };
+                if (std::string(fc.name).find("PreIntake") != std::string::npos)
+                {
+                    for (int s = 0; s < 300; ++s)
+                    {
+                        world.SetSlotDirectInputs(0, setAll(0.0, 0.0, +12.0, fc.preIntakeFunnelV, -8.0, +8.0, -8.0));
+                        world.Step(0.005);
+                    }
+                }
+                std::vector<double> maxZ(balls.size(), 0.0);
+                for (int s = 0; s < 1000; ++s)
+                {
+                    double drv = fc.driveWhileShooting ? 1.5 : 0.0;
+                    double om = fc.driveWhileShooting ? 1.2 : 0.0;
+                    world.SetSlotDirectInputs(0, setAll(drv, om, +12.0, +9.0, -9.6, +8.0, -8.0));
+                    world.Step(0.005);
+                    for (size_t i = 0; i < balls.size(); ++i)
+                    {
+                        glm::dvec3 bp, bv;
+                        if (readBallNwu(world, balls[i], bp, bv)) maxZ[i] = std::max(maxZ[i], bp.z);
+                    }
+                }
+                const glm::dvec3 rPos = GetRobotPosNwu(world, 0);
+                const double rYaw = GetRobotHeadingNwuRad(world, 0);
+                int launched = 0;
+                std::string stuckDetails;
+                for (size_t i = 0; i < balls.size(); ++i)
+                {
+                    if (maxZ[i] >= 1.0) { ++launched; continue; }
+                    glm::dvec3 bp, bv;
+                    readBallNwu(world, balls[i], bp, bv);
+                    glm::dvec3 bw(0.0);
+                    if (auto* bRb = world.GetScene().GetComponent<Physics::Components::RigidBodyComponent>(balls[i]))
+                    {
+                        const auto& lockIf = world.GetJoltContext().GetPhysicsSystem().GetBodyLockInterfaceNoLock();
+                        if (const JPH::Body* jb = lockIf.TryGetBody(bRb->bodyID))
+                        {
+                            const JPH::Vec3 jw = jb->GetAngularVelocity();
+                            bw = Robot::Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(glm::dvec3(jw.GetX(), jw.GetY(), jw.GetZ()));
+                        }
+                    }
+                    const glm::dvec3 loc = toRobotLocalNwu(bp, rPos, rYaw);
+                    std::ostringstream oss;
+                    oss << "\n      b#" << i << " maxZ=" << std::fixed << std::setprecision(3) << maxZ[i]
+                        << " loc=(" << loc.x << "," << loc.y << "," << loc.z << ")"
+                        << " v=(" << bv.x << "," << bv.y << "," << bv.z << ")"
+                        << " w=(" << std::setprecision(1) << bw.x << "," << bw.y << "," << bw.z << ")"
+                        << " hits=[" << describeBallContacts(world, slot, balls[i], balls) << "]";
+                    stuckDetails += oss.str();
+                }
+                std::cout << "  [" << fc.name << "] launched=" << launched << "/" << balls.size() << stuckDetails << "\n";
+            }
+        }
+
+        // =========================================================================
+        // PART 3: HUB JAMMING REPRODUCTION (Blue Hub & Red Hub on REBUILT Block_Field)
+        // =========================================================================
+        std::cout << "\n--- PART 3: HUB JAMMING REPRODUCTION (REBUILT Block_Field) ---\n";
+        auto runHubBurst = [&](const char* label, bool isBlue, int numBalls, double cadenceS,
+                               bool gridSingleTest)
+        {
+            Core::SimulationWorld world;
+            std::string err;
+            RunnerOptions ro = opts;
+            ro.fieldArg = "REBUILT Block_Field";
+            if (!SetupWorld(robotPaths, ro, false, world, err))
+            {
+                std::cerr << "  Setup failed: " << err << "\n";
+                return;
+            }
+            world.ClearAllGamePieces();
+            if (auto* mc = world.GetMatchController()) mc->StartMatch();
+            // Move robot far away from hub
+            world.TeleportRobot(0, glm::dvec3(1.5, 1.5, 0.002), 0.0, true);
+
+            // Find hub center from field manifest
+            const auto& fm = world.GetFieldManifest();
+            glm::dvec3 hubCenter(4.5308, 3.8416, 1.65);
+            if (!isBlue)
+            {
+                for (const auto& z : fm.scoringZones)
+                {
+                    if (z.alliance == "Red" && z.type == "PieceEntersZone")
+                    {
+                        hubCenter = glm::dvec3(z.centerM.x + 0.47, z.centerM.y, 1.65);
+                        break;
+                    }
+                }
+                // Refine using Red Hub Top Mesh if present
+                for (const auto& c : fm.colliders)
+                {
+                    if (c.name.find("Hub Top Mesh") != std::string::npos && c.centerM.x > fm.fieldLengthM * 0.5)
+                    {
+                        hubCenter = glm::dvec3(c.centerM.x, c.centerM.y, 1.65);
+                        break;
+                    }
+                }
+            }
+            else
+            {
+                for (const auto& c : fm.colliders)
+                {
+                    if (c.name == "Hub Top Mesh" && c.centerM.x < fm.fieldLengthM * 0.5)
+                    {
+                        hubCenter = glm::dvec3(c.centerM.x, c.centerM.y, 1.65);
+                        break;
+                    }
+                }
+            }
+
+            const double dirSign = isBlue ? +1.0 : -1.0; // Blue exits +X, Red exits -X
+            int spawned = 0;
+            const int cadenceSteps = std::max(1, static_cast<int>(std::round(cadenceS / 0.005)));
+            const int totalSteps = numBalls * cadenceSteps + 1000; // +5s settle after last ball
+            Control::SimInputs idle{};
+            idle.robotEnabled = true;
+
+            std::vector<Core::ECS::Core::Entity> hubBalls;
+            for (int s = 0; s < totalSteps; ++s)
+            {
+                if (spawned < numBalls && (s % cadenceSteps == 0))
+                {
+                    double dx = 0.0, dy = 0.0;
+                    if (gridSingleTest)
+                    {
+                        int gx = (spawned % 3) - 1;
+                        int gy = (spawned / 3) - 1;
+                        dx = gx * 0.16;
+                        dy = gy * 0.16;
+                    }
+                    else
+                    {
+                        // Realistic shot scatter inside the ~0.7m hub throat
+                        dx = ((spawned % 5) - 2) * 0.07;
+                        dy = (((spawned * 3) % 5) - 2) * 0.08;
+                    }
+                    const glm::dvec3 pos(hubCenter.x + dx, hubCenter.y + dy, 1.95);
+                    const glm::dvec3 vel(dirSign * 2.2, 0.0, -4.0);
+                    const glm::vec3 vEng = glm::vec3(Robot::Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(vel));
+                    hubBalls.push_back(world.SpawnFreeGamePiece(WorldNwuToEngine(world, pos), vEng));
+                    ++spawned;
+                }
+                world.SetSlotDirectInputs(0, idle);
+                world.Step(0.005);
+            }
+
+            const auto& ents = hubBalls;
+            int exited = 0, stuckInHub = 0, bouncedOut = 0;
+            std::string stuckReport;
+            for (size_t i = 0; i < ents.size(); ++i)
+            {
+                glm::dvec3 bp, bv;
+                if (!readBallNwu(world, ents[i], bp, bv)) continue;
+                const bool inHubXY = (std::abs(bp.x - hubCenter.x) < 0.72 && std::abs(bp.y - hubCenter.y) < 0.72);
+                const bool inHubZ = (bp.z > 0.65 && bp.z < 1.95);
+                const bool passedExit = isBlue ? (bp.x > hubCenter.x + 0.65) : (bp.x < hubCenter.x - 0.65);
+                if (inHubXY && inHubZ)
+                {
+                    ++stuckInHub;
+                    std::ostringstream oss;
+                    oss << "\n      STUCK ball#" << i
+                        << " pos=(" << std::fixed << std::setprecision(3) << bp.x << "," << bp.y << "," << bp.z << ")"
+                        << " vel=(" << bv.x << "," << bv.y << "," << bv.z << ")"
+                        << " hits=[" << describeBallContacts(world, nullptr, ents[i], ents) << "]";
+                    stuckReport += oss.str();
+                }
+                else if (passedExit)
+                {
+                    ++exited;
+                }
+                else
+                {
+                    ++bouncedOut;
+                }
+            }
+            const int score = world.GetMatchController()
+                ? (isBlue ? world.GetMatchController()->Scoring().BlueScore()
+                          : world.GetMatchController()->Scoring().RedScore())
+                : -1;
+            std::cout << "  [" << label << "] hub=(" << std::fixed << std::setprecision(2)
+                      << hubCenter.x << "," << hubCenter.y << ") spawned=" << spawned
+                      << " scored=" << score << " exited=" << exited
+                      << " bouncedOut=" << bouncedOut << " STUCK_IN_HUB=" << stuckInHub
+                      << stuckReport << "\n";
+        };
+
+        runHubBurst("C1_BlueHub_9Grid_Slow1.2s", true,  9, 1.20, true);
+        runHubBurst("C2_BlueHub_16Burst_4bps",   true, 16, 0.25, false);
+        runHubBurst("C3_BlueHub_24Burst_6bps",   true, 24, 0.16, false);
+        runHubBurst("C4_RedHub_16Burst_4bps",    false, 16, 0.25, false);
+
+        // =========================================================================
+        // PART 4: REALISTIC FIELD BALL PILE INTAKE & FULL-BASKET STRESS
+        // =========================================================================
+        std::cout << "\n--- PART 4: DENSE FIELD BALL PILE & REALISTIC INTAKE STRESS ---\n";
+        struct PileCase {
+            const char* name;
+            double driveMps;
+            double frontV;
+            double backV;
+            double basketV;
+            double funnelV;
+            bool gameOverride;
+            bool preFillBasket;
+        };
+        const PileCase pileCases[] = {
+            {"D1_CenterPatch_Std_1.5mps",          1.5, +12.0, -12.0, -9.6,  0.0, false, false},
+            {"D2_CenterPatch_GameOv_1.5mps_FunRev",1.5,  +5.5, -12.0, -11.1, -9.5, true, false},
+            {"D3_CenterPatch_GameOv_3.0mps_FunRev",3.0,  +5.5, -12.0, -11.1, -9.5, true, false},
+            {"D4_CenterPatch_Std_0.6mps_SlowCrawl",0.6, +12.0, -12.0, -9.6,  0.0, false, false},
+            {"D5_CenterPatch_GameOv_0.6mps_Slow",  0.6,  +5.5, -12.0, -11.1, -9.5, true, false},
+            {"D6_CenterPatch_GameOv_1.5mps_Pre8",  1.5,  +5.5, -12.0, -11.1, -9.5, true, true},
+        };
+        for (const auto& pc : pileCases)
+        {
+            Core::SimulationWorld world;
+            std::string err;
+            RunnerOptions ro = opts;
+            ro.fieldArg = "REBUILT Block_Field";
+            if (!SetupWorld(robotPaths, ro, false, world, err)) return false;
+            if (pc.gameOverride) applyGameFrontIntakeOverride(world);
+
+            auto* slot = world.GetSlot(0);
+            // Center ball grid on REBUILT Block_Field starts around x=7.34, y=1.5..6.2
+            world.TeleportRobot(0, glm::dvec3(6.35, 3.84, 0.002), 0.0, true);
+            if (pc.preFillBasket)
+            {
+                const double xRows[] = {-0.01, 0.125, 0.260};
+                const double yCols[] = {-0.156, 0.0, +0.156};
+                int n = 0;
+                for (int r = 0; r < 3 && n < 8; ++r)
+                    for (int c = 0; c < 3 && n < 8; ++c)
+                        world.SpawnFreeGamePiece(WorldNwuToEngine(world, {6.35 + xRows[r], 3.84 + yCols[c], 0.255}), glm::vec3(0.0f)), ++n;
+            }
+
+            auto makeInputs = [&](double drv) {
+                Control::SimInputs inp{};
+                inp.robotEnabled = true;
+                ComputeFieldCentricSwerveCommands(*slot, drv, 0.0, 0.0, slot->outputs.gyroYaw, inp);
+                auto setV = [&](uint32_t s, double v) {
+                    inp.motorCommands[s].mode = Control::MotorControlMode::Voltage;
+                    inp.motorCommands[s].demand = v;
+                    inp.motorCommands[s].neutralMode = Control::NeutralMode::Coast;
+                };
+                setV(10, 0.0); setV(11, 0.0);
+                setV(12, pc.funnelV); setV(13, pc.basketV); setV(14, pc.frontV); setV(15, pc.backV);
+                return inp;
+            };
+            for (int s = 0; s < 60; ++s) { world.SetSlotDirectInputs(0, makeInputs(0.0)); world.Step(0.005); }
+            double maxRobZ = 0.0;
+            double maxBallSpd = 0.0;
+            for (int s = 0; s < 600; ++s)
+            {
+                const double drv = (s < 460) ? pc.driveMps : 0.0;
+                world.SetSlotDirectInputs(0, makeInputs(drv));
+                world.Step(0.005);
+                maxRobZ = std::max(maxRobZ, GetRobotPosNwu(world, 0).z);
+                if (s % 20 == 0)
+                {
+                    auto st = SampleBalls(world);
+                    maxBallSpd = std::max(maxBallSpd, st.maxSpeedMps);
+                }
+            }
+            const glm::dvec3 rPos = GetRobotPosNwu(world, 0);
+            const double rYaw = GetRobotHeadingNwuRad(world, 0);
+            int inBasket = 0, stuckInIntake = 0, underChassis = 0, pushedForward = 0, poppedHigh = 0;
+            std::vector<Core::ECS::Core::Entity> allPieces = world.GetManagedPieceEntities();
+            for (auto e : world.GetFreePieceEntities()) allPieces.push_back(e);
+            for (auto e : allPieces)
+            {
+                glm::dvec3 bp, bv;
+                if (!readBallNwu(world, e, bp, bv)) continue;
+                const glm::dvec3 loc = toRobotLocalNwu(bp, rPos, rYaw);
+                if (loc.x >= -0.35 && loc.x <= 0.42 && std::abs(loc.y) <= 0.34 && loc.z >= 0.16 && loc.z <= 0.70) ++inBasket;
+                else if (loc.x > 0.42 && loc.x <= 0.75 && std::abs(loc.y) <= 0.34 && loc.z >= 0.12 && loc.z <= 0.55) ++stuckInIntake;
+                else if (loc.x >= -0.45 && loc.x <= 0.55 && std::abs(loc.y) <= 0.38 && loc.z < 0.13) ++underChassis;
+                else if (loc.x > 0.75 && loc.x < 2.20 && std::abs(loc.y) <= 0.55 && glm::length(bv) > 0.15) ++pushedForward;
+                if (bp.z > 0.75) ++poppedHigh;
+            }
+            std::cout << "  [" << pc.name << "] robX=" << std::fixed << std::setprecision(2) << rPos.x
+                      << " maxRobZ=" << std::setprecision(3) << maxRobZ
+                      << " inBasket=" << inBasket << " stuckIntake=" << stuckInIntake
+                      << " underChassis=" << underChassis << " pushedFwd=" << pushedForward
+                      << " maxBallSpd=" << std::setprecision(2) << maxBallSpd << "\n";
+        }
+
+        // =========================================================================
+        // PART 5: DEEP HUB JAMMING STRESS (Realistic AutoAim Shots, Backboard Rebounds, Cross-Angles, Exit Pileup)
+        // =========================================================================
+        std::cout << "\n--- PART 5: DEEP HUB JAMMING STRESS ---\n";
+        struct HubShotCase {
+            const char* name;
+            bool isBlue;
+            int numBalls;
+            double cadenceS;
+            glm::dvec3 spawnOffset; // offset from hubCenter (z is absolute spawn Z)
+            glm::dvec3 launchVel;   // base NWU velocity (x gets flipped for Red)
+            double spreadXY;
+            bool preloadExitPile;   // spawn 15 balls outside hub exit first
+            bool shootFromRobotPos; // launch from alliance zone with realistic arc into hub
+            glm::dvec3 shooterPos;  // robot/shooter launch position NWU if shootFromRobotPos
+            double launchSpeed;
+            double elevDeg;
+        };
+        const HubShotCase hubCases[] = {
+            // 1. Steep high-arc shots dropping straight down (vx=0)
+            {"E1_Blue_SteepVertical_24balls",  true, 24, 0.18, {0.0, 0.0, 2.15}, {0.0, 0.0, -4.5}, 0.20, false, false, {}, 0, 0},
+            // 2. Backboard bank shots (hitting Back Backboard at x=5.37 so balls bounce -X back up the ramp!)
+            {"E2_Blue_BackboardBank_20balls",  true, 20, 0.20, {0.35, 0.0, 2.25}, {3.5, 0.0, -1.5}, 0.22, false, false, {}, 0, 0},
+            // 3. Reversing entry velocity (vx = -1.8, hitting high side of ramp under Hub Top Mesh!)
+            {"E3_Blue_FrontPinch_20balls",     true, 20, 0.20, {-0.18, 0.0, 1.95}, {-1.5, 0.0, -4.2}, 0.18, false, false, {}, 0, 0},
+            // 4. Cross-angle shots from Left Corner (strong -Y velocity hitting Right Wall / Backboard)
+            {"E4_Blue_LeftCornerArc_20balls",  true, 20, 0.20, {0.0, 0.0, 0.0}, {}, 0.0, false, true, {2.0, 6.2, 0.65}, 8.35, 60.0},
+            // 5. Cross-angle shots from Right Corner (strong +Y velocity hitting Left Wall / Backboard)
+            {"E5_Blue_RightCornerArc_20balls", true, 20, 0.20, {0.0, 0.0, 0.0}, {}, 0.0, false, true, {2.0, 1.5, 0.65}, 8.35, 60.0},
+            // 6. Center alliance AutoAim-like arc (from Blue2 x=1.5, dist=3.03, v=7.25, elev=61.4 deg)
+            {"E6_Blue_CenterAutoAim_30balls",  true, 30, 0.16, {0.0, 0.0, 0.0}, {}, 0.0, false, true, {1.50, 3.84, 0.65}, 7.35, 61.5},
+            // 7. Close steep AutoAim-like arc (from x=3.20, v=5.90, elev=70 deg)
+            {"E7_Blue_Close70degArc_30balls",  true, 30, 0.16, {0.0, 0.0, 0.0}, {}, 0.0, false, true, {3.20, 3.84, 0.65}, 6.10, 70.0},
+            // 8. Heavy 45-ball dump with balls already piled outside the hub exit (tests 1-way exit latch!)
+            {"E8_Blue_45Dump_WithExitPile",    true, 45, 0.12, {0.0, 0.0, 2.05}, {1.2, 0.0, -4.0}, 0.22, true,  false, {}, 0, 0},
+            // 9. Slow roll / low-speed drop just above rim onto ramp (gentle entry into throat)
+            {"E9_Blue_LowSpeedDrop_16balls",   true, 16, 0.25, {-0.15, 0.0, 1.92}, {0.0, 0.0, -0.5}, 0.22, false, false, {}, 0, 0},
+            // 10. Red Hub mirror of E8 with exit pile
+            {"E10_Red_35Dump_WithExitPile",    false, 35, 0.14, {0.0, 0.0, 2.05}, {1.2, 0.0, -4.0}, 0.22, true,  false, {}, 0, 0},
+        };
+        for (const auto& hc : hubCases)
+        {
+            Core::SimulationWorld world;
+            std::string err;
+            RunnerOptions ro = opts;
+            ro.fieldArg = "REBUILT Block_Field";
+            if (!SetupWorld(robotPaths, ro, false, world, err)) return false;
+            world.ClearAllGamePieces();
+            if (auto* mc = world.GetMatchController()) mc->StartMatch();
+            world.TeleportRobot(0, glm::dvec3(0.8, 0.8, 0.002), 0.0, true);
+
+            const auto& fm = world.GetFieldManifest();
+            glm::dvec3 hubCenter(4.5308, 3.8416, 1.835);
+            for (const auto& c : fm.colliders)
+            {
+                if (c.name.find("Hub Top Mesh") != std::string::npos)
+                {
+                    if ((hc.isBlue && c.centerM.x < fm.fieldLengthM * 0.5) ||
+                        (!hc.isBlue && c.centerM.x > fm.fieldLengthM * 0.5))
+                    {
+                        hubCenter = glm::dvec3(c.centerM.x, c.centerM.y, 1.835);
+                        break;
+                    }
+                }
+            }
+            const double dirSign = hc.isBlue ? +1.0 : -1.0;
+
+            std::vector<Core::ECS::Core::Entity> hubBalls;
+            if (hc.preloadExitPile)
+            {
+                // Place a pile of balls right outside the 1-way exit chute
+                for (int r = 0; r < 3; ++r)
+                {
+                    for (int c = -2; c <= 2; ++c)
+                    {
+                        const double ex = hubCenter.x + dirSign * (0.72 + r * 0.16);
+                        const double ey = hubCenter.y + c * 0.16;
+                        hubBalls.push_back(world.SpawnFreeGamePiece(WorldNwuToEngine(world, {ex, ey, 0.076}), glm::vec3(0.0f)));
+                    }
+                }
+            }
+
+            const int cadenceSteps = std::max(1, static_cast<int>(std::round(hc.cadenceS / 0.005)));
+            const int totalSteps = hc.numBalls * cadenceSteps + 1200; // +6s settle
+            int spawned = 0;
+            Control::SimInputs idle{};
+            idle.robotEnabled = true;
+
+            for (int s = 0; s < totalSteps; ++s)
+            {
+                if (spawned < hc.numBalls && (s % cadenceSteps == 0))
+                {
+                    if (hc.shootFromRobotPos)
+                    {
+                        const double azJitter = (((spawned % 5) - 2) * 0.03);
+                        const double spdJitter = (((spawned * 3) % 5) - 2) * 0.12;
+                        const glm::dvec2 toHub(hubCenter.x - hc.shooterPos.x, hubCenter.y - hc.shooterPos.y);
+                        const double az = std::atan2(toHub.y, toHub.x) + azJitter;
+                        const double el = hc.elevDeg * kPi / 180.0;
+                        const double spd = hc.launchSpeed + spdJitter;
+                        const glm::dvec3 vel(spd * std::cos(el) * std::cos(az),
+                                             spd * std::cos(el) * std::sin(az),
+                                             spd * std::sin(el));
+                        const glm::vec3 vEng = glm::vec3(Robot::Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(vel));
+                        hubBalls.push_back(world.SpawnFreeGamePiece(WorldNwuToEngine(world, hc.shooterPos), vEng));
+                    }
+                    else
+                    {
+                        const double dx = (((spawned % 5) - 2) / 2.0) * hc.spreadXY;
+                        const double dy = ((((spawned * 3) % 5) - 2) / 2.0) * hc.spreadXY;
+                        const glm::dvec3 pos(hubCenter.x + dirSign * hc.spawnOffset.x + dx,
+                                             hubCenter.y + hc.spawnOffset.y + dy,
+                                             hc.spawnOffset.z);
+                        const glm::dvec3 vel(dirSign * hc.launchVel.x, hc.launchVel.y, hc.launchVel.z);
+                        const glm::vec3 vEng = glm::vec3(Robot::Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(vel));
+                        hubBalls.push_back(world.SpawnFreeGamePiece(WorldNwuToEngine(world, pos), vEng));
+                    }
+                    ++spawned;
+                }
+                world.SetSlotDirectInputs(0, idle);
+                world.Step(0.005);
+            }
+
+            const auto& ents = hubBalls;
+            const size_t startIdx = hc.preloadExitPile ? 15 : 0;
+            int exited = 0, stuckInHub = 0, missedRim = 0;
+            std::string stuckReport;
+            for (size_t i = startIdx; i < ents.size(); ++i)
+            {
+                glm::dvec3 bp, bv;
+                if (!readBallNwu(world, ents[i], bp, bv)) continue;
+                const bool inHubXY = (std::abs(bp.x - hubCenter.x) < 0.68 && std::abs(bp.y - hubCenter.y) < 0.68);
+                const bool inHubZ = (bp.z > 0.65 && bp.z < 2.10);
+                const bool passedExit = hc.isBlue ? (bp.x > hubCenter.x + 0.60) : (bp.x < hubCenter.x - 0.60);
+                if (inHubXY && inHubZ)
+                {
+                    ++stuckInHub;
+                    if (stuckInHub <= 8)
+                    {
+                        std::ostringstream oss;
+                        oss << "\n      STUCK ball#" << i
+                            << " pos=(" << std::fixed << std::setprecision(3) << bp.x << "," << bp.y << "," << bp.z << ")"
+                            << " vel=(" << bv.x << "," << bv.y << "," << bv.z << ")"
+                            << " hits=[" << describeBallContacts(world, nullptr, ents[i], ents) << "]";
+                        stuckReport += oss.str();
+                    }
+                }
+                else if (passedExit) ++exited;
+                else ++missedRim;
+            }
+            const int score = world.GetMatchController()
+                ? (hc.isBlue ? world.GetMatchController()->Scoring().BlueScore()
+                             : world.GetMatchController()->Scoring().RedScore())
+                : -1;
+            std::cout << "  [" << hc.name << "] spawned=" << spawned
+                      << " scored=" << score << " exited=" << exited
+                      << " missedRim=" << missedRim << " STUCK_IN_HUB=" << stuckInHub
+                      << stuckReport << "\n";
+        }
+
+        std::cout << "=== End repro-intake-hub ===\n";
+        return true;
+    }
+
+    bool RunReproDeepScenario(const Session::RobotPaths& robotPaths, const RunnerOptions& opts)
+    {
+        std::cout << "\n=== Scenario: repro-deep ===\n";
+        auto readBallNwu = [](Core::SimulationWorld& world, Core::ECS::Core::Entity e,
+                              glm::dvec3& outPos, glm::dvec3& outVel) -> bool
+        {
+            auto& scene = world.GetScene();
+            auto* bGp = scene.GetComponent<Interaction::Components::GamePieceComponent>(e);
+            auto* bRb = scene.GetComponent<Physics::Components::RigidBodyComponent>(e);
+            auto* bTc = scene.GetComponent<Core::ECS::Components::TransformComponent>(e);
+            if (!bGp) return false;
+            glm::dvec3 pEng(0.0), vEng(0.0);
+            if (bGp->customSolverManaged && bTc)
+            {
+                pEng = glm::dvec3(bTc->position);
+                vEng = glm::dvec3(bGp->linearVelocity);
+            }
+            else if (bRb && !bRb->bodyID.IsInvalid())
+            {
+                const auto& lockIf = world.GetJoltContext().GetPhysicsSystem().GetBodyLockInterfaceNoLock();
+                const JPH::Body* jb = lockIf.TryGetBody(bRb->bodyID);
+                if (!jb) return false;
+                const JPH::RVec3 bp = jb->GetPosition();
+                const JPH::Vec3 bv = jb->GetLinearVelocity();
+                pEng = glm::dvec3(bp.GetX(), bp.GetY(), bp.GetZ());
+                vEng = glm::dvec3(bv.GetX(), bv.GetY(), bv.GetZ());
+            }
+            else return false;
+            if (world.HasFieldManifest())
+            {
+                const auto& fm = world.GetFieldManifest();
+                outPos = Field::FieldCoords::EngineToWpiNwu(pEng, fm.fieldLengthM, fm.fieldWidthM);
+                outVel = Robot::Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(vEng);
+            }
+            else
+            {
+                outPos = Robot::Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(pEng);
+                outVel = Robot::Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(vEng);
+            }
+            return true;
+        };
+
+        // 1. TRACE FLOOR BALL INTAKE IN CENTER PATCH (1st row of patch balls)
+        std::cout << "\n--- DEEP 1: TRACE CENTER PATCH BALLS BEING PUSHED FORWARD ---\n";
+        {
+            Core::SimulationWorld world;
+            std::string err;
+            RunnerOptions ro = opts;
+            ro.fieldArg = "REBUILT Block_Field";
+            if (!SetupWorld(robotPaths, ro, false, world, err)) return false;
+            auto* slot = world.GetSlot(0);
+            world.TeleportRobot(0, glm::dvec3(6.35, 3.84, 0.002), 0.0, true);
+            auto makeInputs = [&](double drv) {
+                Control::SimInputs inp{};
+                inp.robotEnabled = true;
+                ComputeFieldCentricSwerveCommands(*slot, drv, 0.0, 0.0, slot->outputs.gyroYaw, inp);
+                auto setV = [&](uint32_t s, double v) {
+                    inp.motorCommands[s].mode = Control::MotorControlMode::Voltage;
+                    inp.motorCommands[s].demand = v;
+                    inp.motorCommands[s].neutralMode = Control::NeutralMode::Coast;
+                };
+                setV(10, 0.0); setV(11, 0.0); setV(12, 0.0); setV(13, -9.6); setV(14, +12.0); setV(15, -12.0);
+                return inp;
+            };
+            for (int s = 0; s < 60; ++s) { world.SetSlotDirectInputs(0, makeInputs(0.0)); world.Step(0.005); }
+            // Find 4 nearest balls directly in front of the robot (y near 3.84, x > 7.0)
+            std::vector<std::pair<double, Core::ECS::Core::Entity>> frontBalls;
+            std::vector<Core::ECS::Core::Entity> allPieces = world.GetManagedPieceEntities();
+            for (auto e : world.GetFreePieceEntities()) allPieces.push_back(e);
+            for (auto e : allPieces)
+            {
+                glm::dvec3 bp, bv;
+                if (!readBallNwu(world, e, bp, bv)) continue;
+                if (bp.x > 7.0 && bp.x < 7.8 && std::abs(bp.y - 3.84) < 0.25)
+                    frontBalls.push_back({bp.x, e});
+            }
+            std::sort(frontBalls.begin(), frontBalls.end(), [](auto& a, auto& b){ return a.first < b.first; });
+            if (frontBalls.size() > 6) frontBalls.resize(6);
+            std::cout << "  Tracking " << frontBalls.size() << " leading center-patch balls:\n";
+            for (size_t i = 0; i < frontBalls.size(); ++i)
+            {
+                glm::dvec3 bp, bv;
+                readBallNwu(world, frontBalls[i].second, bp, bv);
+                std::cout << std::fixed << std::setprecision(3) << "    track#" << i << " init=(" << bp.x << "," << bp.y << "," << bp.z << ")\n";
+            }
+
+            // Track analytic contact handoff stats
+            for (int s = 0; s < 350; ++s)
+            {
+                world.SetSlotDirectInputs(0, makeInputs(1.5));
+                world.Step(0.005);
+                if (s >= 66 && s <= 110) // 5ms tick-by-tick t=0.330..0.550s for b0!
+                {
+                    const glm::dvec3 rp = GetRobotPosNwu(world, 0);
+                    glm::dvec3 bp, bv;
+                    if (!frontBalls.empty() && readBallNwu(world, frontBalls[0].second, bp, bv))
+                    {
+                        auto* gp0 = world.GetScene().GetComponent<Interaction::Components::GamePieceComponent>(frontBalls[0].second);
+                        const glm::dvec3 expNwu = gp0 && world.HasFieldManifest()
+                            ? Field::FieldCoords::EngineToWpiNwu(glm::dvec3(gp0->analyticExpectedPos),
+                                world.GetFieldManifest().fieldLengthM, world.GetFieldManifest().fieldWidthM)
+                            : glm::dvec3(0.0);
+                        const glm::dvec3 endVNwu = gp0
+                            ? Robot::Schema::RobotSchemaLoader::ConvertEngineVectorToNWU(glm::dvec3(gp0->analyticEndVel))
+                            : glm::dvec3(0.0);
+                        const double driftMm = gp0 ? glm::length(bp - expNwu) * 1000.0 : 0.0;
+                        std::cout << std::fixed << std::setprecision(3)
+                                  << "  [5ms t=" << s * 0.005 << "] b0 dx=" << (bp.x - rp.x) << " z=" << bp.z
+                                  << " v=(" << bv.x << "," << bv.z << ")"
+                                  << " ana=" << (gp0 ? (int)gp0->hasAnalyticChannelState : -1)
+                                  << " expZ=" << expNwu.z << " endV=(" << endVNwu.x << "," << endVNwu.z << ")"
+                                  << " driftMm=" << std::setprecision(2) << driftMm << "\n";
+                    }
+                }
+            }
+        }
+
+        // 1B. REPRODUCE 1-WAY BALL EXIT LATCH JAM IN BLUE HUB
+        std::cout << "\n--- DEEP 1B: 1-WAY BALL EXIT LATCH JAM REPRO ---\n";
+        {
+            Core::SimulationWorld world;
+            std::string err;
+            RunnerOptions ro = opts;
+            ro.fieldArg = "REBUILT Block_Field";
+            if (!SetupWorld(robotPaths, ro, false, world, err)) return false;
+            world.ClearAllGamePieces();
+            if (auto* mc = world.GetMatchController()) mc->StartMatch();
+            world.TeleportRobot(0, glm::dvec3(0.8, 0.8, 0.002), 0.0, true);
+            const glm::dvec3 hubCenter(4.5308, 3.8416, 1.835);
+            // Spawn a ball exiting the ramp right behind a slow/stopped ball just outside the 1-way exit (x=5.125),
+            // so the exiting ball rebounds slightly (-vx) while touching 1-way Ball Exit, plus 10 more balls behind it!
+            std::vector<Core::ECS::Core::Entity> gateBalls;
+            auto spawnF = [&](const glm::dvec3& p, const glm::dvec3& v) {
+                const glm::vec3 vEng = glm::vec3(Robot::Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(v));
+                gateBalls.push_back(world.SpawnFreeGamePiece(WorldNwuToEngine(world, p), vEng));
+            };
+            spawnF({5.205, 3.8416, 0.85}, {-0.4, 0.0, 0.0});
+            spawnF({5.045, 3.8416, 0.86}, {+1.2, 0.0, 0.0});
+            Control::SimInputs idle{};
+            idle.robotEnabled = true;
+            for (int s = 0; s < 1400; ++s)
+            {
+                if (s > 40 && s <= 440 && s % 40 == 0)
+                {
+                    double dy = (((s / 40) % 3) - 1) * 0.10;
+                    spawnF({hubCenter.x, hubCenter.y + dy, 2.05}, {1.5, 0.0, -3.5});
+                }
+                world.SetSlotDirectInputs(0, idle);
+                world.Step(0.005);
+            }
+            const auto& ents = gateBalls;
+            int stuckGate = 0;
+            for (size_t i = 0; i < ents.size(); ++i)
+            {
+                glm::dvec3 bp, bv;
+                if (!readBallNwu(world, ents[i], bp, bv)) continue;
+                if (bp.x > 3.9 && bp.x < 5.18 && std::abs(bp.y - hubCenter.y) < 0.65 && bp.z > 0.65 && bp.z < 1.9)
+                {
+                    ++stuckGate;
+                    std::cout << std::fixed << std::setprecision(3)
+                              << "    STUCK_GATE ball#" << i << " pos=(" << bp.x << "," << bp.y << "," << bp.z
+                              << ") vel=(" << bv.x << "," << bv.y << "," << bv.z << ")\n";
+                }
+            }
+            std::cout << "  [1WayExitLatchRepro] totalBalls=" << ents.size() << " STUCK_AT_GATE=" << stuckGate << "\n";
+        }
+
+        // 2. HUB TOP MESH & RIM FULL SWEEP FROM ABOVE (z = 2.20 m, ZERO INITIAL OVERLAP!)
+        std::cout << "\n--- DEEP 2: HUB FULL-OPENING DROP & RIM-CLIP SWEEP (z=2.20m) ---\n";
+        {
+            Core::SimulationWorld world;
+            std::string err;
+            RunnerOptions ro = opts;
+            ro.fieldArg = "REBUILT Block_Field";
+            if (!SetupWorld(robotPaths, ro, false, world, err)) return false;
+            world.ClearAllGamePieces();
+            if (auto* mc = world.GetMatchController()) mc->StartMatch();
+            world.TeleportRobot(0, glm::dvec3(0.8, 0.8, 0.002), 0.0, true);
+
+            const glm::dvec3 hubCenter(4.5308, 3.8416, 1.835);
+            // Spawn 36 balls one by one (every 0.35s) in rings r = 0.25, 0.35, 0.45 m around hub from z=2.25m
+            std::vector<glm::dvec3> drops;
+            for (double r : {0.28, 0.38, 0.46})
+            {
+                for (int k = 0; k < 12; ++k)
+                {
+                    double a = k * (2.0 * kPi / 12.0);
+                    drops.push_back({hubCenter.x + r * std::cos(a), hubCenter.y + r * std::sin(a), 2.25});
+                }
+            }
+            Control::SimInputs idle{};
+            idle.robotEnabled = true;
+            const int cadence = 70; // 0.35s
+            size_t spawned = 0;
+            std::vector<Core::ECS::Core::Entity> dropBalls;
+            for (int s = 0; s < static_cast<int>(drops.size()) * cadence + 1200; ++s)
+            {
+                if (spawned < drops.size() && s % cadence == 0)
+                {
+                    const glm::vec3 vEng = glm::vec3(Robot::Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(glm::dvec3(0.2, 0.0, -1.5)));
+                    dropBalls.push_back(world.SpawnFreeGamePiece(WorldNwuToEngine(world, drops[spawned]), vEng));
+                    ++spawned;
+                }
+                world.SetSlotDirectInputs(0, idle);
+                world.Step(0.005);
+            }
+            const auto& ents = dropBalls;
+            int exited = 0, stuckUpper = 0, stuckLower = 0, outside = 0;
+            for (size_t i = 0; i < ents.size(); ++i)
+            {
+                glm::dvec3 bp, bv;
+                if (!readBallNwu(world, ents[i], bp, bv)) continue;
+                const bool inHubXY = (std::abs(bp.x - hubCenter.x) < 0.68 && std::abs(bp.y - hubCenter.y) < 0.68);
+                if (inHubXY && bp.z >= 1.25 && bp.z <= 2.05)
+                {
+                    ++stuckUpper;
+                    std::cout << std::fixed << std::setprecision(3)
+                              << "    STUCK_UPPER #" << i << " drop=(" << drops[i].x << "," << drops[i].y
+                              << ") end=(" << bp.x << "," << bp.y << "," << bp.z << ") v=(" << bv.x << "," << bv.y << "," << bv.z << ")\n";
+                }
+                else if (inHubXY && bp.z >= 0.65 && bp.z < 1.25)
+                {
+                    ++stuckLower;
+                    std::cout << std::fixed << std::setprecision(3)
+                              << "    STUCK_LOWER #" << i << " drop=(" << drops[i].x << "," << drops[i].y
+                              << ") end=(" << bp.x << "," << bp.y << "," << bp.z << ") v=(" << bv.x << "," << bv.y << "," << bv.z << ")\n";
+                }
+                else if (bp.x > hubCenter.x + 0.60) ++exited;
+                else ++outside;
+            }
+            const int score = world.GetMatchController() ? world.GetMatchController()->Scoring().BlueScore() : -1;
+            std::cout << "  [HubRingSweep 36 balls] scored=" << score << " exited=" << exited
+                      << " outside=" << outside << " STUCK_UPPER=" << stuckUpper << " STUCK_LOWER=" << stuckLower << "\n";
+        }
+
+        // 3. HUB SIMULTANEOUS FLOOD (12 balls entering within 0.25s + 30 balls rapid fire at 12/s!)
+        std::cout << "\n--- DEEP 3: HUB RAPID FLOOD (2-ROBOT / HIGH-RATE BURST) ---\n";
+        for (int burstMode = 0; burstMode < 2; ++burstMode)
+        {
+            Core::SimulationWorld world;
+            std::string err;
+            RunnerOptions ro = opts;
+            ro.fieldArg = "REBUILT Block_Field";
+            if (!SetupWorld(robotPaths, ro, false, world, err)) return false;
+            world.ClearAllGamePieces();
+            if (auto* mc = world.GetMatchController()) mc->StartMatch();
+            world.TeleportRobot(0, glm::dvec3(0.8, 0.8, 0.002), 0.0, true);
+            const glm::dvec3 hubCenter(4.5308, 3.8416, 1.835);
+            Control::SimInputs idle{};
+            idle.robotEnabled = true;
+
+            const int totalBalls = (burstMode == 0) ? 30 : 50;
+            const int cadence = (burstMode == 0) ? 14 : 6; // 14*5ms=70ms (14/s), 6*5ms=30ms (33/s)
+            int spawned = 0;
+            std::vector<Core::ECS::Core::Entity> floodBalls;
+            for (int s = 0; s < totalBalls * cadence + 1400; ++s)
+            {
+                if (spawned < totalBalls && s % cadence == 0)
+                {
+                    double a = spawned * 2.39996; // golden angle
+                    double r = 0.08 + 0.34 * ((spawned % 7) / 6.0);
+                    glm::dvec3 pos(hubCenter.x + r * std::cos(a), hubCenter.y + r * std::sin(a), 2.15);
+                    glm::dvec3 vel(1.2 * std::cos(a * 0.5), 0.8 * std::sin(a), -3.5);
+                    const glm::vec3 vEng = glm::vec3(Robot::Schema::RobotSchemaLoader::ConvertNWUVectorToEngine(vel));
+                    floodBalls.push_back(world.SpawnFreeGamePiece(WorldNwuToEngine(world, pos), vEng));
+                    ++spawned;
+                }
+                world.SetSlotDirectInputs(0, idle);
+                world.Step(0.005);
+            }
+            const auto& ents = floodBalls;
+            int exited = 0, stuckUpper = 0, stuckLower = 0, outside = 0;
+            for (size_t i = 0; i < ents.size(); ++i)
+            {
+                glm::dvec3 bp, bv;
+                if (!readBallNwu(world, ents[i], bp, bv)) continue;
+                const bool inHubXY = (std::abs(bp.x - hubCenter.x) < 0.68 && std::abs(bp.y - hubCenter.y) < 0.68);
+                if (inHubXY && bp.z >= 1.25 && bp.z <= 2.10)
+                {
+                    ++stuckUpper;
+                    if (stuckUpper <= 6)
+                        std::cout << std::fixed << std::setprecision(3)
+                                  << "    STUCK_UPPER #" << i << " pos=(" << bp.x << "," << bp.y << "," << bp.z
+                                  << ") v=(" << bv.x << "," << bv.y << "," << bv.z << ")\n";
+                }
+                else if (inHubXY && bp.z >= 0.65 && bp.z < 1.25)
+                {
+                    ++stuckLower;
+                    if (stuckLower <= 6)
+                        std::cout << std::fixed << std::setprecision(3)
+                                  << "    STUCK_LOWER #" << i << " pos=(" << bp.x << "," << bp.y << "," << bp.z
+                                  << ") v=(" << bv.x << "," << bv.y << "," << bv.z << ")\n";
+                }
+                else if (bp.x > hubCenter.x + 0.60) ++exited;
+                else ++outside;
+            }
+            const int score = world.GetMatchController() ? world.GetMatchController()->Scoring().BlueScore() : -1;
+            std::cout << "  [HubFlood mode=" << burstMode << " N=" << totalBalls << "] scored=" << score
+                      << " exited=" << exited << " outside=" << outside
+                      << " STUCK_UPPER=" << stuckUpper << " STUCK_LOWER=" << stuckLower << "\n";
+        }
+        std::cout << "=== End repro-deep ===\n";
+        return true;
+    }
+
     bool RunHalSimServerScenario(const Session::RobotPaths& robotPaths, const RunnerOptions& opts)
     {
         const auto& env = opts.env;
@@ -2115,6 +3311,14 @@ int main(int argc, char* argv[])
     if (opts.scenario == "funnel-trace")
     {
         allPass &= RunFunnelTraceScenario(robotSelection.paths, opts);
+    }
+    if (opts.scenario == "repro-intake-hub")
+    {
+        allPass &= RunReproIntakeHubScenario(robotSelection.paths, opts);
+    }
+    if (opts.scenario == "repro-deep")
+    {
+        allPass &= RunReproDeepScenario(robotSelection.paths, opts);
     }
     if (opts.scenario == "halsim")
     {
